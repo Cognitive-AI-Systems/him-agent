@@ -13,11 +13,23 @@ class SandwichTp:
         self.initial_pooling = kwargs['initial_pooling']
         self.pooling_decay = kwargs['pooling_decay']
         self.lower_sp = SpatialPooler(**kwargs['lower_sp_conf'])
+        if not kwargs['upper_sp_conf'].get('inputDimensions', None):
+            # FIXME: dangerous kwargs['upper_sp_conf'] mutation here! We should work with its copy
+            upper_sp_input_size = self.lower_sp.getNumColumns()
+            kwargs['upper_sp_conf']['inputDimensions'] = [upper_sp_input_size]
+            kwargs['upper_sp_conf']['potentialRadius'] = upper_sp_input_size
+
         self.upper_sp = SpatialPooler(**kwargs['upper_sp_conf'])
 
         self._unionSDR = SDR(kwargs['upper_sp_conf']['columnDimensions'])
         self._unionSDR.dense = np.zeros(kwargs['upper_sp_conf']['columnDimensions'])
         self._pooling_activations = np.zeros(kwargs['upper_sp_conf']['inputDimensions'])
+
+        # FIXME: hack to get SandwichTp compatible with other TPs
+        # maximum TP active output cells
+        self._maxUnionCells = int(
+            self.upper_sp.getNumColumns() * self.upper_sp.getLocalAreaDensity()
+        )
 
     def _pooling_decay_step(self):
         self._pooling_activations[self._pooling_activations != 0] -= self.pooling_decay
