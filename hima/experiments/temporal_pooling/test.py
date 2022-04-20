@@ -7,6 +7,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import seaborn as sns
 import wandb
+import pickle
 from hima.experiments.temporal_pooling.ablation_utp import AblationUtp
 from hima.experiments.temporal_pooling.config import *
 from hima.experiments.temporal_pooling.custom_utp import CustomUtp
@@ -16,9 +17,9 @@ from hima.experiments.temporal_pooling.metrics import (
     representation_similarity, similarity_mae
 )
 from hima.experiments.temporal_pooling.sandwich_tp import SandwichTp
-from hima.experiments.temporal_pooling.utils import StupidEncoder
+from hima.experiments.temporal_pooling.utils import StupidEncoder, IdentityEncoder
 from hima.modules.htm.spatial_pooler import UnionTemporalPooler
-from hima.modules.htm.temporal_memory import DelayedFeedbackTM
+from hima.modules.htm.temporal_memory import DelayedFeedbackTM, ClassicTemporalMemory
 from htm.algorithms import TemporalMemory
 from htm.bindings.sdr import SDR
 
@@ -302,7 +303,7 @@ def custom_test(data):
     all_seq(tm, tp, data, epochs=5)
 
 
-def custom_only_UnionL_uncut(data):
+def custom_only_union_l_uncut(data):
     tp = CustomUtp(
         **utp_conf,
         untemporal_learning_enabled=False,
@@ -314,20 +315,97 @@ def custom_only_UnionL_uncut(data):
     all_seq(tm, tp, data, epochs=5)
 
 
-def custom_no_HistoryL_uncut(data):
+def custom_no_history_l_uncut(data):
     tp = CustomUtp(**utp_conf, history_learning_enabled=False, limit_union_cells=False)
     tm = DelayedFeedbackTM(**config_tm)
     all_seq(tm, tp, data, epochs=5)
 
 
-def custom_no_HistoryL(data):
+def custom_no_history_l(data):
     tp = CustomUtp(**utp_conf, history_learning_enabled=False)
     tm = DelayedFeedbackTM(**config_tm)
     all_seq(tm, tp, data, epochs=5)
 
+# ---------------------------------------------------------------
 
-def states_seqs_test(data):
-    pass
+
+def run_states_seq(tm: ClassicTemporalMemory, tp, states, state_encoder, learn=True, prev_dense=None, whole_active: SDR = None):
+    tp_prev_union = tp.getUnionSDR().sparse.copy()
+    tp_input = SDR(tp.getNumInputs())
+    tp_predictive = SDR(tp.getNumInputs())
+    window_size = 1
+    window_error = 0
+    counter = 0
+    for state in states:
+        active_input = state_encoder.encode(state)
+
+        tm.compute(active_input, learn=learn)
+        tm.activateDendrites(learn=learn)
+
+        tp_input.sparse = tm.getActiveCells().sparse.copy()
+        tp_predictive.sparse = np.intersect1d(tm.getPredictiveCells().sparse.copy(), tp_input.sparse)
+        tp.compute(tp_input, tp_predictive, learn)
+
+        current_union = tp.getUnionSDR().sparse.copy()
+
+        window_error += symmetric_error(current_union, tp_prev_union)
+
+        my_log = {}
+        if prev_dense is not None:
+            my_log['new_cells_percent'] = 1 - representations_intersection_1(tp.getUnionSDR().dense, prev_dense)
+            my_log['prev_similarity'] = representation_similarity(tp.getUnionSDR().dense, prev_dense)
+            my_log['num_in_prev'] = np.count_nonzero(prev_dense)
+
+        my_log['num_in_curr'] = np.count_nonzero(tp.getUnionSDR().dense)
+
+        if whole_active is not None:
+            whole_active.dense = np.logical_or(whole_active.dense, tp.getUnionSDR().dense)
+            whole_nonzero = np.count_nonzero(whole_active.dense)
+            my_log['cells_in_whole'] = np.count_nonzero(tp.getUnionSDR().dense) / whole_nonzero
+
+        if counter % window_size == window_size - 1:
+            my_log['difference'] = (window_error / window_size)
+            try:
+                my_log['nonzero_pooling'] = np.count_nonzero(tp._pooling_activations)
+                my_log['lower_bound'] = np.partition(
+                    tp._pooling_activations.flatten(), -tp.cells_in_union-1
+                )[-tp.cells_in_union-1]
+            except BaseException:
+                pass
+
+            try:
+                my_log['tm_anomaly'] = tm.anomaly
+            except BaseException:
+                pass
+            window_error = 0
+        wandb.log(my_log)
+        tp_prev_union = current_union.copy()
+
+        counter += 1
+
+
+def states_seqs_test(states):
+    print('Init tm ==>')
+    tm = ClassicTemporalMemory(**config_tm_classic)
+    print('<== Init tm')
+    print('Init tp ==>')
+    tp = AblationUtp(**config_tp)
+    print('<== Init tp ')
+    state_encoder_ = IdentityEncoder()
+
+    wandb.init(project=wandb_project, entity=wandb_entity, reinit=True, config=config_tm_classic)
+    for i in range(20):
+        run_states_seq(tm, tp, states, state_encoder_)
+    wandb.finish()
+
+
+def get_sdr_from_sparse(sparse_data, shape):
+    sdr = []
+    for data in sparse_data:
+        sdr_ = SDR(shape)
+        sdr_.sparse = data
+        sdr.append(sdr_)
+    return sdr
 
 
 def _run_tests():
@@ -350,9 +428,15 @@ def _run_tests():
     # no_union_learning(data)
     # custom_test(data)
     # common_only_UnionL(data)
-    # custom_only_UnionL_uncut(data)
-    # custom_no_HistoryL_uncut(data)
-    # custom_no_HistoryL(data)
+    # custom_only_union_l_uncut(data)
+    # custom_no_history_l_uncut(data)
+    # custom_no_history_l(data)
+
+    unpick = pickle.load(open('room_obs_v1.pkl', 'rb'))
+    v1_sparse = unpick['sparse']
+    states = get_sdr_from_sparse(v1_sparse, unpick['shape'])
+
+    states_seqs_test(states)
 
 
 if __name__ == '__main__':
