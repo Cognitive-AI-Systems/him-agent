@@ -2641,7 +2641,7 @@ class ClassicTemporalMemory(HtmTemporalMemory):
             connectedPermanence=connected_permanence,
             maxNewSynapseCount=max_new_synapse_count,
             maxSynapsesPerSegment=max_synapses_per_segment,
-            anomalyMode=ANMode.DISABLED,
+            anomalyMode=ANMode.RAW,
             **kwargs
         )
         self.n_columns = n_columns
