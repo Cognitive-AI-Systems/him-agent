@@ -78,6 +78,14 @@ class CustomUtp:
         # Fix: I renamed, this var was necessary for cutting activations
         self._max_union_cells = self.cells_in_union
 
+    @property
+    def output_sdr_size(self):
+        return self.getNumColumns()
+
+    @property
+    def n_active_bits(self):
+        return self._maxUnionCells
+
     def set_receptive_fields(self):
         for cell in self.receptive_fields:
             receptive_field = self._rng.choice(
