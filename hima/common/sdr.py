@@ -7,7 +7,7 @@ from typing import Iterable, Union, Sequence
 
 import numpy as np
 
-SparseSdr = Union[Iterable[int], Sequence[int], np.ndarray]
+SparseSdr = Union[Iterable[int], Sequence[int], np.ndarray[int]]
 DenseSdr = np.ndarray
 
 
