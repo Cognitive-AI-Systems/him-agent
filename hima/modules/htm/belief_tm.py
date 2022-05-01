@@ -1,0 +1,252 @@
+#  Copyright (c) 2022 CogAI Lab.
+#  All rights reserved.
+#
+#  Licensed under the AGPLv3 license. See LICENSE in the project root for license information.
+
+import numpy as np
+from htm.advanced.support.numpy_helpers import setCompare, argmaxMulti, getAllCellsInColumns
+
+EPS = 1e-12
+UINT_DTYPE = "uint32"
+REAL_DTYPE = "float32"
+REAL64_DTYPE = "float64"
+_TIE_BREAKER_FACTOR = 1e-6
+
+
+class NaiveBayesTM:
+    def __init__(
+            self,
+            n_columns,
+            cells_per_column,
+            max_segments_per_cell,
+            max_receptive_field_size,
+            w_lr,
+            w_punish,
+            theta_lr,
+            b_lr,
+            seed=None
+    ):
+        # fixed parameters
+        self.n_columns = n_columns
+        self.cells_per_column = cells_per_column
+        self.max_segments_per_cell = max_segments_per_cell
+
+        if max_receptive_field_size == -1:
+            self.max_receptive_field_size = n_columns * cells_per_column
+        # learning rates
+        self.w_lr = w_lr
+        self.w_punish = w_punish
+        self.theta_lr = theta_lr
+        self.b_lr = b_lr
+
+        # discrete states
+        self.active_cells = np.empty(0, dtype=UINT_DTYPE)
+        self.predicted_cells = np.empty(0, dtype=UINT_DTYPE)
+        self.predicted_segments = np.empty(0, dtype=UINT_DTYPE)
+        self.active_columns = np.empty(0, dtype=UINT_DTYPE)
+
+        # probabilities
+        self.cell_probs = np.zeros(
+            n_columns * cells_per_column, dtype=REAL64_DTYPE
+        )
+        self.segment_probs = np.zeros(
+            self.cell_probs.size * self.max_segments_per_cell, dtype=REAL64_DTYPE
+        )
+
+        # learning parameters
+        self.w = np.zeros(
+            (self.predicted_segments.size, self.cell_probs.size),
+            dtype=REAL64_DTYPE
+        )
+        self.receptive_fields = np.zeros(
+            (self.predicted_segments.size, self.cell_probs.size),
+            dtype=REAL64_DTYPE
+        )
+        self.theta = np.zeros(self.cell_probs.size, dtype=REAL64_DTYPE)
+        self.b = np.zeros(self.predicted_segments.size, dtype=REAL64_DTYPE)
+
+        self.rng = np.random.default_rng(seed)
+
+    def set_active_columns(self, active_columns):
+        self.active_columns = active_columns
+
+    def activate_cells(self, learn=True):
+        correct_predicted_cells, bursting_columns = setCompare(
+            self.predicted_cells,
+            self.active_columns,
+            aKey=self._columns_for_cells(
+                self.predicted_cells
+            ),
+            rightMinusLeft=True
+        )
+
+        (true_positive_segments,
+        false_positive_segments,
+        new_active_segments,
+        winner_cells_in_bursting_columns) = self._calculate_learning(
+            bursting_columns,
+            correct_predicted_cells
+        )
+
+        active_cells = np.concatenate(
+            [correct_predicted_cells,
+                winner_cells_in_bursting_columns]
+        )
+
+        if learn:
+            self._update_weights(
+                true_positive_segments,
+                false_positive_segments,
+                new_active_segments,
+                active_cells
+            )
+
+        # update active cells
+        self.active_cells = active_cells
+
+    def predict_cells(self):
+        self.predicted_cells = np.unique(
+            self._cells_for_segments(
+                self.predicted_segments
+            )
+        )
+
+    def activate_dendrites(self, steps=1, use_probs=False):
+        assert steps >= 1
+
+        if use_probs:
+            cell_probs = self.cell_probs
+        else:
+            cell_probs = np.zeros_like(self.cell_probs)
+            cell_probs[self.active_cells] = 1
+
+        for step in range(steps):
+            segment_logits = np.log(self.b) + np.dot(
+                np.log(self.w) - np.log(self.theta), cell_probs
+            )
+
+            segment_probs = np.exp(segment_logits)
+            segment_probs[np.isnan(segment_probs)] = 0
+
+            cell_probs = 1 - np.exp(
+                np.sum(np.log(1 - segment_probs.reshape(self.cell_probs.size, -1)), axis=-1)
+            )
+
+        self.predicted_segments = np.flatnonzero(
+            np.random.random(segment_probs.size) < segment_probs
+        )
+        self.segment_probs = segment_probs
+        self.cell_probs = cell_probs
+
+    def _update_weights(
+            self,
+            true_positive_segments,
+            false_positive_segments,
+            new_active_segments,
+            active_cells
+    ):
+        # update dendrites activity
+        active_segments_dense = np.zeros_like(self.b)
+        active_segments_dense[true_positive_segments] = 1
+        active_segments_dense[new_active_segments] = 1
+
+        b_deltas = active_segments_dense - self.b
+        self.b += self.b_lr * b_deltas
+
+        self.b = np.clip(self.b, 0, 1)
+
+        # update cells activity
+        active_cells_dense = np.zeros_like(self.theta)
+        active_cells_dense[active_cells] = 1
+
+        theta_deltas = active_cells_dense - self.theta
+        self.theta += self.theta_lr * theta_deltas
+
+        self.theta = np.clip(self.theta, 0, 1)
+
+        # update conditional probs
+        old_active_cells_dense = np.zeros_like(self.theta)
+        old_active_cells_dense[self.active_cells] = 1
+
+        w_true_positive = self.w[true_positive_segments]
+        w_deltas_tpos = old_active_cells_dense - w_true_positive
+        self.w[true_positive_segments] += self.w_lr * w_deltas_tpos
+
+        w_false_positive = self.w[false_positive_segments]
+        w_deltas_fpos = -old_active_cells_dense * w_false_positive
+        self.w[false_positive_segments] += self.w_punish * w_deltas_fpos
+
+        self.w = np.clip(self.w, 0, 1)
+
+        # init new segments
+        self.w[new_active_segments] = active_cells_dense
+
+    def _calculate_learning(self, bursting_columns, correct_predicted_cells):
+        true_positive_segments, false_positive_segments = setCompare(
+            self.predicted_segments,
+            correct_predicted_cells,
+            aKey=self._cells_for_segments(self.predicted_segments),
+            leftMinusRight=True
+        )
+        # choose the least active cells in bursting columns
+        cells_candidates = getAllCellsInColumns(
+            bursting_columns,
+            self.cells_per_column
+        )
+        tiebreaker = self.rng.random(cells_candidates.size)
+        cells_scores = -self.theta[cells_candidates] + tiebreaker * _TIE_BREAKER_FACTOR
+        cells_to_grow_segment = cells_candidates[
+            argmaxMulti(
+                cells_scores,
+                self._columns_for_cells(cells_candidates)
+            )
+        ]
+        # choose the least used segment on cells
+        segments_candidates = self._get_all_segments_in_cells(cells_to_grow_segment)
+        tiebreaker = self.rng.random(segments_candidates.size)
+        segments_scores = -self.b[segments_candidates] + tiebreaker * _TIE_BREAKER_FACTOR
+        new_active_segments = segments_candidates[
+            argmaxMulti(
+                segments_scores,
+                self._cells_for_segments(segments_candidates)
+            )
+        ]
+
+        return (true_positive_segments.astype(UINT_DTYPE),
+                false_positive_segments.astype(UINT_DTYPE),
+                new_active_segments.astype(UINT_DTYPE),
+                cells_to_grow_segment.astype(UINT_DTYPE))
+
+    def _get_all_segments_in_cells(self, cells):
+        return ((cells * self.max_segments_per_cell).reshape((-1, 1)) + np.arange(
+            self.max_segments_per_cell, dtype="uint32"
+        )).flatten()
+
+    def _columns_for_cells(self, cells):
+        """
+        Calculates column numbers for cells
+        :param cells: numpy array of cells id
+        :return: numpy array of columns id for every cell
+        """
+
+        columns = cells // self.cells_per_column
+        return columns.astype(UINT_DTYPE)
+
+    def _cells_for_segments(self, segments):
+        """
+        Calculate cell numbers for segments
+        :param segments: numpy array of segment id
+        :return: numpy array of cell id for every segment
+        """
+        cells = segments // self.max_segments_per_cell
+        return cells.astype(UINT_DTYPE)
+
+    def _filter_segments_by_cell(self, segments, cells, invert=False):
+        mask = np.isin(self._cells_for_segments(segments), cells, invert=invert)
+        return segments[mask]
+
+
+if __name__ == '__main__':
+    tm = NaiveBayesTM(4, 3, 2, 5, 0.1, 0.1, 0.1)
+
+    tm.activate_dendrites()
