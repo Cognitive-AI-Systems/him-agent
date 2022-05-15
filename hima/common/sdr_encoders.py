@@ -3,13 +3,13 @@
 #
 #  Licensed under the AGPLv3 license. See LICENSE in the project root for license information.
 
-from typing import Any, Sequence, Union
+from typing import Any, Sequence
 
 import numpy as np
 from numpy.random import Generator
 
-from hima.common.sdr import SparseSdr
-from hima.common.utils import isnone, ensure_absolute_number
+from hima.common.sdr import SparseSdr, Sds
+from hima.common.utils import isnone
 
 
 class IntBucketEncoder:
@@ -27,7 +27,7 @@ class IntBucketEncoder:
     ALL = -1
 
     n_values: int
-    output_sdr_size: int
+    output_sds: Sds
 
     _bucket_size: int
     _buckets_step: int
@@ -45,11 +45,19 @@ class IntBucketEncoder:
         self.n_values = n_values
 
         max_value = self.n_values - 1
-        self.output_sdr_size = self._bucket_starting_pos(max_value) + self._bucket_size
+        sds_size = self._bucket_starting_pos(max_value) + self._bucket_size
+        self.output_sds = Sds(
+            size=sds_size,
+            active_size=self._bucket_size
+        )
+
+    @property
+    def output_sdr_size(self) -> int:
+        return self.output_sds.size
 
     @property
     def n_active_bits(self) -> int:
-        return self._bucket_size
+        return self.output_sds.active_size
 
     def encode(self, x: int) -> SparseSdr:
         """Encodes value x to sparse SDR format using bucket-based non-overlapping encoding."""
@@ -85,12 +93,12 @@ class IntRandomEncoder:
     Any two encoded values may overlap. Encoding scheme is initialized once and then remains fixed.
     """
 
-    output_sdr_size: int
+    output_sds: Sds
 
     _encoding_map: np.array
 
     def __init__(
-            self, n_values: int, total_bits: int, n_active_bits: Union[int, float], seed: int
+            self, n_values: int, seed: int, sds: tuple
     ):
         """
         Initializes encoder.
@@ -100,23 +108,26 @@ class IntRandomEncoder:
         :param n_active_bits: int number of resulted SDR active bits or its [float] sparsity level
         :param seed: random seed for random encoding scheme generation
         """
-        n_active_bits = ensure_absolute_number(n_active_bits, total_bits)
 
-        self.output_sdr_size = total_bits
+        self.output_sds = Sds(sds)
         self._encoding_map = self._make_encoding_map(
             n_values=n_values,
-            total_bits=total_bits,
-            n_active_bits=n_active_bits,
+            total_bits=self.output_sds.size,
+            n_active_bits=self.output_sds.active_size,
             seed=seed
         )
 
     @property
-    def n_values(self) -> int:
-        return self._encoding_map.shape[0]
+    def output_sdr_size(self) -> int:
+        return self.output_sds.size
 
     @property
-    def n_active_bits(self):
-        return self._encoding_map.shape[1]
+    def n_active_bits(self) -> int:
+        return self.output_sds.active_size
+
+    @property
+    def n_values(self) -> int:
+        return self._encoding_map.shape[0]
 
     def encode(self, x: int) -> SparseSdr:
         """Encodes value x to sparse SDR format using random overlapping encoding."""
