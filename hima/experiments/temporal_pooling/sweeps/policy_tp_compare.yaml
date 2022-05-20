@@ -1,7 +1,7 @@
 program: run.py
 #entity: TBI   # default: $WANDB_ENTITY
 
-project: temporal_pooling
+project: tp_policy
 method: grid
 parameters:
   seed.:

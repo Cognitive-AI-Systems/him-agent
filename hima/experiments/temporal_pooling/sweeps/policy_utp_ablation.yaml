@@ -1,10 +1,9 @@
 program: run.py
 #entity: TBI   # default: $WANDB_ENTITY
 
-project: temporal_pooling
+project: tp_policy
 method: grid
 parameters:
-
   temporal_pooler.:
     value: ablation_utp
 
@@ -35,5 +34,3 @@ command:
     # REQUIRED. Config path convention is {path_to_sweep_config}/../configs/{config}
   - --config
   - ./configs/policy.yaml
-  -
-
