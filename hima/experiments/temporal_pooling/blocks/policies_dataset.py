@@ -40,12 +40,18 @@ class SyntheticDatasetBlockStats:
 
     raw_similarity_matrix_elementwise: np.ndarray
     similarity_matrix_elementwise: np.ndarray
+    raw_similarity_elementwise: np.ndarray
+    similarity_elementwise: np.ndarray
 
     raw_similarity_matrix_union: np.ndarray
     similarity_matrix_union: np.ndarray
+    raw_similarity_union: np.ndarray
+    similarity_union: np.ndarray
 
     raw_similarity_matrix_prefix: np.ndarray
     similarity_matrix_prefix: np.ndarray
+    raw_similarity_prefix: np.ndarray
+    similarity_prefix: np.ndarray
 
     def __init__(self, policies: list[Policy], actions_sds: Sds):
         self.n_policies = len(policies)
@@ -63,6 +69,8 @@ class SyntheticDatasetBlockStats:
         self.similarity_matrix_elementwise = standardize_sample_distribution(
             self.raw_similarity_matrix_elementwise
         )
+        self.raw_similarity_elementwise = self.raw_similarity_matrix_elementwise.mean()
+        self.similarity_elementwise = self.similarity_matrix_elementwise.mean()
 
         self.raw_similarity_matrix_union = similarity_matrix(
             self._policies, algorithm='union', symmetrical=False, sds=self.actions_sds
@@ -70,6 +78,8 @@ class SyntheticDatasetBlockStats:
         self.similarity_matrix_union = standardize_sample_distribution(
             self.raw_similarity_matrix_union
         )
+        self.raw_similarity_union = self.raw_similarity_matrix_union.mean()
+        self.similarity_union = self.similarity_matrix_union.mean()
 
         self.raw_similarity_matrix_prefix = similarity_matrix(
             self._policies, algorithm='prefix', discount=0.95,
@@ -78,15 +88,29 @@ class SyntheticDatasetBlockStats:
         self.similarity_matrix_prefix = standardize_sample_distribution(
             self.raw_similarity_matrix_prefix
         )
+        self.raw_similarity_prefix = self.raw_similarity_matrix_prefix.mean()
+        self.similarity_prefix = self.similarity_matrix_prefix.mean()
 
-    def get_metrics(self) -> dict[str, Any]:
+    @staticmethod
+    def step_metrics() -> dict[str, Any]:
+        return {}
+
+    def final_metrics(self) -> dict[str, Any]:
         return {
             'raw_sim_mx_el': self.raw_similarity_matrix_elementwise,
             'sim_mx_el': self.similarity_matrix_elementwise,
+            'raw_sim_el': self.raw_similarity_elementwise,
+            'sim_el': self.similarity_elementwise,
+
             'raw_sim_mx_un': self.raw_similarity_matrix_union,
             'sim_mx_un': self.similarity_matrix_union,
+            'raw_sim_un': self.raw_similarity_union,
+            'sim_un': self.similarity_union,
+
             'raw_sim_mx_prfx': self.raw_similarity_matrix_prefix,
-            'sim_mx_prfx': self.similarity_matrix_prefix
+            'sim_mx_prfx': self.similarity_matrix_prefix,
+            'raw_sim_prfx': self.raw_similarity_prefix,
+            'sim_prfx': self.similarity_prefix,
         }
 
 
