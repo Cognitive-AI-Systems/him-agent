@@ -6,6 +6,7 @@ from typing import Any
 
 import numpy as np
 
+from hima.common.config_utils import resolve_init_params, extracted, resolve_absolute_quantity
 from hima.common.sdr import SparseSdr
 from hima.common.sds import Sds
 from hima.common.utils import safe_divide
@@ -110,3 +111,78 @@ class ContextTemporalMemoryBlock:
             correctly_predicted_cells=correctly_predicted_cells
         )
         return active_cells, correctly_predicted_cells
+
+
+def resolve_tm(
+        tm_config, ff_sds: Sds, bc_sds: Sds, seed: int
+):
+    # resolve only what is available already
+    tm_config = resolve_init_params(
+        tm_config, raise_if_not_resolved=False,
+        ff_sds=ff_sds, bc_sds=bc_sds, seed=seed
+    )
+    tm_config, ff_sds, bc_sds, bc_config = extracted(tm_config, 'ff_sds', 'bc_sds', 'basal_context')
+    # if FF/BC SDS were defined in config, they aren't Sds objects
+    ff_sds = Sds.as_sds(ff_sds)
+    bc_sds = Sds.as_sds(bc_sds)
+
+    # resolve quantities based on FF and BC SDS settings
+    tm_config = resolve_init_params(
+        tm_config, raise_if_not_resolved=False,
+        columns=ff_sds.size, context_cells=bc_sds.size,
+    )
+
+    # append extracted and resolved BC config
+    tm_config |= resolve_tm_connections_region(bc_config, bc_sds, '_basal')
+
+    return ContextTemporalMemoryBlock(
+        ff_sds=ff_sds, bc_sds=bc_sds, **tm_config
+    )
+
+
+def resolve_tm_apical_feedback(fb_sds: Sds, tm_block: ContextTemporalMemoryBlock):
+    tm_config = tm_block.tm_config
+
+    # resolve FB SDS setting
+    tm_config = resolve_init_params(
+        tm_config, raise_if_not_resolved=False,
+        fb_sds=fb_sds
+    )
+    tm_config, fb_sds, fb_config = extracted(tm_config, 'fb_sds', 'apical_feedback')
+    # if it was defined in config, it's not an Sds object
+    fb_sds = Sds.as_sds(fb_sds)
+
+    # resolve quantities based on FB SDS settings; implicitly asserts all other fields are resolved
+    tm_config = resolve_init_params(tm_config, feedback_cells=fb_sds.size)
+
+    # append extracted and resolved FB config
+    tm_config |= resolve_tm_connections_region(fb_config, fb_sds, '_apical')
+
+    tm_block.configure_apical_feedback(fb_sds=fb_sds, resolved_tm_config=tm_config)
+
+
+def resolve_tm_connections_region(connections_config, sds, suffix):
+    sample_size = sds.active_size
+    activation_threshold = resolve_absolute_quantity(
+        connections_config['activation_threshold'],
+        baseline=sample_size
+    )
+    learning_threshold = resolve_absolute_quantity(
+        connections_config['learning_threshold'],
+        baseline=sample_size
+    )
+    max_synapses_per_segment = resolve_absolute_quantity(
+        connections_config['max_synapses_per_segment'],
+        baseline=sample_size
+    )
+    induced_config = dict(
+        sample_size=sample_size,
+        activation_threshold=activation_threshold,
+        learning_threshold=learning_threshold,
+        max_synapses_per_segment=max_synapses_per_segment
+    )
+    connections_config = connections_config | induced_config
+    return {
+        f'{k}{suffix}': connections_config[k]
+        for k in connections_config
+    }
