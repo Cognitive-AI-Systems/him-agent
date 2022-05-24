@@ -220,6 +220,5 @@ def resolve_tp(tp_config, feedforward_sds: Sds, output_sds: Sds, seed: int):
     else:
         raise KeyError(f'Temporal Pooler type "{tp_type}" is not supported')
 
-    from hima.experiments.temporal_pooling.blocks.tp import TemporalPoolerBlock
     tp_block = TemporalPoolerBlock(feedforward_sds=feedforward_sds, output_sds=output_sds, tp=tp)
     return tp_block
