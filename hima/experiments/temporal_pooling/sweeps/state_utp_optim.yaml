@@ -11,6 +11,8 @@ parameters:
     value: ablation_utp
   seed.:
     value: ...
+  pipeline.:
+    value: [generator, temporal_memory, temporal_pooler, temporal_memory_2, temporal_pooler_2, temporal_pooler_3]
 
   # ====== ablation ======
   temporal_poolers..ablation_utp.untemporal_learning:
@@ -39,6 +41,19 @@ parameters:
   temporal_poolers..ablation_utp.dutyCyclePeriod:
     min: 1000
     max: 20000
+
+
+  # ====== TM ======
+  temporal_memory..cells_per_column:
+    values:
+      - 8
+      - 12
+
+  # Enable or not FB connections
+  temporal_memory..fb_sds:
+    values:
+      - [0, 0.]
+      - ???
 
 command:
   - ${env}
