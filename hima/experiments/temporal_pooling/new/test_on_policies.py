@@ -13,16 +13,16 @@ from hima.common.sdr import SparseSdr
 from hima.common.sds import Sds
 from hima.common.utils import isnone, timed
 from hima.experiments.temporal_pooling.blocks.dataset_policies import Policy
+from hima.experiments.temporal_pooling.blocks.dataset_resolver import resolve_data_generator
 from hima.experiments.temporal_pooling.blocks.sp import resolve_sp
-from hima.experiments.temporal_pooling.config_resolvers import (
-    resolve_run_setup
-)
-from hima.experiments.temporal_pooling.blocks.tp import resolve_tp
 from hima.experiments.temporal_pooling.blocks.tm_context import (
     resolve_tm,
     resolve_tm_apical_feedback
 )
-from hima.experiments.temporal_pooling.blocks.dataset_resolver import resolve_data_generator
+from hima.experiments.temporal_pooling.blocks.tp import resolve_tp
+from hima.experiments.temporal_pooling.config_resolvers import (
+    resolve_run_setup
+)
 from hima.experiments.temporal_pooling.new.test_on_policies_stats import (
     ExperimentStats,
     RunProgress

@@ -13,7 +13,7 @@ from wandb.sdk.wandb_run import Run
 from hima.common.sds import Sds
 from hima.experiments.temporal_pooling.new.metrics import (
     similarity_matrix,
-    standardize_sample_distribution
+    standardize_sample_distribution, multiplicative_loss
 )
 from hima.experiments.temporal_pooling.utils import rename_dict_keys
 
@@ -134,10 +134,10 @@ class ExperimentStats:
 
     def summarize_sp(self, block):
         raw_metrics = self._collect_block_final_stats(block)
-        metrics = self._sdr_representation_similarities(
+        metrics = sdr_representation_similarities(
             raw_metrics['representative'], block.output_sds
         )
-        metrics |= self._pmf_similarities(
+        metrics |= pmf_similarities(
             raw_metrics['distribution'], block.output_sds
         )
         metrics['mean_repr_pmf_coverage'] = np.mean(raw_metrics['representative_pmf_coverage'])
@@ -151,10 +151,10 @@ class ExperimentStats:
 
     def summarize_tp(self, block):
         raw_metrics = self._collect_block_final_stats(block)
-        metrics = self._sdr_representation_similarities(
+        metrics = sdr_representation_similarities(
             raw_metrics['representative'], block.output_sds
         )
-        metrics |= self._pmf_similarities(
+        metrics |= pmf_similarities(
             raw_metrics['distribution'], block.output_sds
         )
         metrics['mean_repr_pmf_coverage'] = np.mean(raw_metrics['representative_pmf_coverage'])
@@ -176,9 +176,7 @@ class ExperimentStats:
             for sim_key in input_sims
         }
 
-        discount, pmf_alpha = .85, 0.1
-        i, gamma, loss = 0, 1, 0
-
+        i, discount, gamma, loss = 0, .8, 1, 0
         for block_tag, block_sim_metrics in diff_metrics[1:]:
             for metric_key in block_sim_metrics:
                 sim_mx = block_sim_metrics[metric_key]
@@ -194,7 +192,7 @@ class ExperimentStats:
                     metrics[f'{block_tag}/epoch/similarity_smae'] = mae
                     if block_tag.endswith('_tp'):
                         pmf_coverage = optimized_metrics[i]
-                        loss += gamma * (mae + pmf_alpha * (1 - pmf_coverage) / pmf_coverage)
+                        loss += gamma * multiplicative_loss(mae, pmf_coverage)
                         i += 1
                         gamma *= discount
 
@@ -210,8 +208,8 @@ class ExperimentStats:
         result['loss'] = loss
         return result
 
-    @staticmethod
-    def _plot_similarity_matrices(**sim_matrices):
+    @classmethod
+    def _plot_similarity_matrices(cls, **sim_matrices):
         n = len(sim_matrices)
         heatmap_size = 6
         fig, axes = plt.subplots(
@@ -220,55 +218,12 @@ class ExperimentStats:
         )
 
         for ax, (name, sim_matrix) in zip(axes, sim_matrices.items()):
-            vmin = 0 if np.min(sim_matrix) >= 0 else -1
-            if isinstance(sim_matrix, np.ma.MaskedArray):
-                sns.heatmap(
-                    sim_matrix, mask=sim_matrix.mask,
-                    vmin=vmin, vmax=1, cmap='plasma', ax=ax, annot=True
-                )
-            else:
-                sns.heatmap(sim_matrix, vmin=vmin, vmax=1, cmap='plasma', ax=ax, annot=True)
+            plot_heatmap(sim_matrix, ax)
             ax.set_title(name, size=10)
 
         img = wandb.Image(axes[0])
         plt.close(fig)
         return img
-
-    @staticmethod
-    def _sdr_representation_similarities(representations, sds: Sds):
-        raw_similarity_matrix = similarity_matrix(representations, symmetrical=False, sds=sds)
-        raw_similarity = raw_similarity_matrix.mean()
-        stand_similarity_matrix = standardize_sample_distribution(raw_similarity_matrix)
-
-        return {
-            'raw_sim_mx': raw_similarity_matrix,
-            'raw_sim': raw_similarity,
-            'sim_mx': stand_similarity_matrix,
-        }
-
-    @staticmethod
-    def _pmf_similarities(representations, sds: Sds):
-        raw_similarity_matrix_kl = similarity_matrix(
-            representations, algorithm='kl-divergence', symmetrical=False, sds=sds
-        )
-        raw_similarity_kl = raw_similarity_matrix_kl.mean()
-        similarity_matrix_kl = standardize_sample_distribution(raw_similarity_matrix_kl)
-
-        raw_similarity_matrix_was = similarity_matrix(
-            representations, algorithm='wasserstein', symmetrical=False, sds=sds
-        )
-        raw_similarity_was = raw_similarity_matrix_was.mean()
-        similarity_matrix_was = standardize_sample_distribution(raw_similarity_matrix_kl)
-
-        return {
-            'raw_sim_mx_kl': raw_similarity_matrix_kl,
-            'raw_sim_kl': raw_similarity_kl,
-            'sim_mx_kl': similarity_matrix_kl,
-
-            'raw_sim_mx_was': raw_similarity_matrix_was,
-            'raw_sim_was': raw_similarity_was,
-            'sim_mx_was': similarity_matrix_was,
-        }
 
     def _collect_block_final_stats(self, block) -> dict[str, Any]:
         result = {}
@@ -286,18 +241,71 @@ class ExperimentStats:
                 result[metric_key] = np.vstack(result[metric_key])
         return result
 
-    @staticmethod
-    def plot_representations(repr_matrix):
+    @classmethod
+    def plot_representations(cls, repr_matrix):
         fig, ax = plt.subplots(1, 1, figsize=(16, 8))
-
-        vmin = 0 if np.min(repr_matrix) >= 0 else -1
-        if isinstance(repr_matrix, np.ma.MaskedArray):
-            sns.heatmap(
-                repr_matrix, mask=repr_matrix.mask,
-                vmin=vmin, vmax=1, cmap='plasma', ax=ax, annot=True
-            )
-        else:
-            sns.heatmap(repr_matrix, vmin=vmin, vmax=1, cmap='plasma', ax=ax, annot=True)
+        plot_heatmap(repr_matrix, ax)
         img = wandb.Image(fig)
         plt.close(fig)
         return img
+
+
+def sdr_representation_similarities(representations, sds: Sds):
+    raw_similarity_matrix = similarity_matrix(representations, symmetrical=False, sds=sds)
+    raw_similarity = raw_similarity_matrix.mean()
+    stand_similarity_matrix = standardize_sample_distribution(raw_similarity_matrix)
+
+    return {
+        'raw_sim_mx': raw_similarity_matrix,
+        'raw_sim': raw_similarity,
+        'sim_mx': stand_similarity_matrix,
+    }
+
+
+def pmf_similarities(pmf_distributions, sds: Sds):
+    raw_similarity_matrix_pmf = similarity_matrix(
+        pmf_distributions, algorithm='point_similarity', symmetrical=False, sds=sds
+    )
+    raw_similarity_pmf = raw_similarity_matrix_pmf.mean()
+    similarity_matrix_pmf = standardize_sample_distribution(raw_similarity_matrix_pmf)
+
+    raw_similarity_matrix_kl = similarity_matrix(
+        pmf_distributions, algorithm='kl-divergence', symmetrical=False, sds=sds
+    )
+    raw_similarity_kl = raw_similarity_matrix_kl.mean()
+    similarity_matrix_kl = standardize_sample_distribution(raw_similarity_matrix_kl)
+
+    return {
+        'raw_sim_mx_pmf': raw_similarity_matrix_pmf,
+        'raw_sim_pmf': raw_similarity_pmf,
+        'sim_mx_pmf': similarity_matrix_pmf,
+
+        'raw_sim_mx_1_nkl': raw_similarity_matrix_kl,
+        'raw_sim_1_nkl': raw_similarity_kl,
+        'sim_mx_1_nkl': similarity_matrix_kl,
+    }
+
+
+def plot_heatmap(heatmap: np.ndarray, ax):
+    v_min, v_max = calculate_heatmap_value_boundaries(heatmap)
+    if isinstance(heatmap, np.ma.MaskedArray):
+        sns.heatmap(
+            heatmap, mask=heatmap.mask,
+            vmin=v_min, vmax=v_max, cmap='plasma', ax=ax, annot=True
+        )
+    else:
+        sns.heatmap(heatmap, vmin=v_min, vmax=v_max, cmap='plasma', ax=ax, annot=True)
+
+
+def calculate_heatmap_value_boundaries(arr: np.ndarray) -> tuple[float, float]:
+    v_min, v_max = np.min(arr), np.max(arr)
+    if -1 <= v_min < 0:
+        v_min = -1
+    elif v_min >= 0:
+        v_min = 0
+
+    if v_max < 0:
+        v_max = 0
+    elif v_max < 1:
+        v_max = 1
+    return v_min, v_max
