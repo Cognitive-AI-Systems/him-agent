@@ -10,7 +10,7 @@ import numpy as np
 from hima.common.sdr import SparseSdr
 from hima.common.sds import Sds
 from hima.common.utils import safe_divide
-from hima.experiments.temporal_pooling.new.metrics import entropy, representation_from_pmf
+from hima.experiments.temporal_pooling.new.metrics import entropy
 
 
 class SdrSequenceStats:
