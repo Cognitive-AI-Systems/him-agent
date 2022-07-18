@@ -16,359 +16,6 @@ REAL64_DTYPE = "float64"
 _TIE_BREAKER_FACTOR = 1e-24
 
 
-class NaiveBayesTM:
-    def __init__(
-            self,
-            n_columns,
-            cells_per_column,
-            max_segments_per_cell,
-            max_receptive_field_size=-1,
-            w_lr=0.01,
-            nu_lr=0.01,
-            b_lr=0.01,
-            beta_lr=0.01,
-            init_w=0.5,
-            init_nu=0.5,
-            init_b=0.5,
-            init_beta=0.5,
-            seed=None
-    ):
-        # fixed parameters
-        self.n_columns = n_columns
-        self.cells_per_column = cells_per_column
-        self.max_segments_per_cell = max_segments_per_cell
-
-        if max_receptive_field_size == -1:
-            self.max_receptive_field_size = n_columns * cells_per_column
-
-        # learning rates
-        self.w_lr = w_lr
-        self.nu_lr = nu_lr
-        self.b_lr = b_lr
-        self.beta_lr = beta_lr
-
-        # discrete states
-        self.active_cells = np.empty(0, dtype=UINT_DTYPE)
-        self.winner_cells = np.empty(0, dtype=UINT_DTYPE)
-        self.predicted_cells = np.empty(0, dtype=UINT_DTYPE)
-        self.predicted_columns = np.empty(0, dtype=UINT_DTYPE)
-        self.predicted_segments = np.empty(0, dtype=UINT_DTYPE)
-        self.active_columns = np.empty(0, dtype=UINT_DTYPE)
-
-        # probabilities
-        self.column_probs = np.zeros(
-            self.n_columns, dtype=REAL64_DTYPE
-        )
-        self.cell_probs = np.zeros(
-            self.n_columns * self.cells_per_column, dtype=REAL64_DTYPE
-        )
-        self.segment_probs = np.zeros(
-            self.cell_probs.size * self.max_segments_per_cell, dtype=REAL64_DTYPE
-        )
-
-        # initial values
-        self.init_w = init_w
-        self.init_nu = init_nu
-        self.init_b = init_b
-        self.init_beta = init_beta
-
-        # learning parameters
-        self.w = np.zeros(
-            (self.segment_probs.size, self.cell_probs.size), dtype=REAL64_DTYPE
-        ) + self.init_w
-        self.nu = np.zeros(
-            (self.segment_probs.size, self.cell_probs.size), dtype=REAL64_DTYPE
-        ) + self.init_nu
-        self.receptive_fields = np.zeros(
-            (self.segment_probs.size, self.cell_probs.size),
-            dtype="bool"
-        )
-        self.b = np.zeros(self.segment_probs.size, dtype=REAL64_DTYPE)
-
-        self.beta = np.zeros(self.segment_probs.size, dtype=REAL64_DTYPE) + self.init_beta
-
-        # surprise (analog to anomaly in classical TM)
-        self.surprise = 0
-        self.anomaly = 0
-        self.confidence = 0
-
-        # init random generator
-        self.rng = np.random.default_rng(seed)
-
-    def set_active_columns(self, active_columns):
-        self.active_columns = active_columns
-
-    def reset(self):
-        # discrete states
-        self.active_cells = np.empty(0, dtype=UINT_DTYPE)
-        self.winner_cells = np.empty(0, dtype=UINT_DTYPE)
-        self.predicted_cells = np.empty(0, dtype=UINT_DTYPE)
-        self.predicted_columns = np.empty(0, dtype=UINT_DTYPE)
-        self.predicted_segments = np.empty(0, dtype=UINT_DTYPE)
-        self.active_columns = np.empty(0, dtype=UINT_DTYPE)
-
-        # probabilities
-        self.column_probs = np.zeros(
-            self.n_columns, dtype=REAL64_DTYPE
-        )
-        self.cell_probs = np.zeros(
-            self.n_columns * self.cells_per_column, dtype=REAL64_DTYPE
-        )
-        self.segment_probs = np.zeros(
-            self.cell_probs.size * self.max_segments_per_cell, dtype=REAL64_DTYPE
-        )
-
-    def activate_cells(self, learn=True):
-        # compute surprise
-        inactive_columns = np.flatnonzero(
-            np.in1d(np.arange(self.n_columns), self.active_columns, invert=True)
-        )
-        surprise = - np.sum(np.log(self.column_probs[self.active_columns]))
-        surprise += - np.sum(np.log(1 - self.column_probs[inactive_columns]))
-        self.surprise = surprise
-
-        correct_predicted_cells, bursting_columns = setCompare(
-            self.predicted_cells,
-            self.active_columns,
-            aKey=self._columns_for_cells(
-                self.predicted_cells
-            ),
-            rightMinusLeft=True
-        )
-
-        self.anomaly = len(bursting_columns) / len(self.active_columns)
-        self.confidence = len(self.predicted_columns) / len(self.active_columns)
-
-        (true_positive_segments,
-        false_positive_segments,
-        new_active_segments,
-        winner_cells_in_bursting_columns) = self._calculate_learning(
-            bursting_columns,
-            correct_predicted_cells
-        )
-
-        winner_cells = np.concatenate(
-            [correct_predicted_cells,
-                winner_cells_in_bursting_columns]
-        )
-
-        active_cells = np.concatenate(
-            [correct_predicted_cells,
-                getAllCellsInColumns(bursting_columns, self.cells_per_column)]
-        )
-
-        if learn:
-            self._update_weights(
-                new_active_segments,
-                true_positive_segments,
-                false_positive_segments,
-            )
-
-        # update active and winner cells
-        self.active_cells = active_cells
-        self.winner_cells = winner_cells
-
-    def predict_cells(self):
-        self.predicted_cells = np.unique(
-            self._cells_for_segments(
-                self.predicted_segments
-            )
-        )
-        self.predicted_columns = np.unique(self._columns_for_cells(self.predicted_cells))
-
-    def activate_dendrites(self, steps=1, use_probs=False):
-        assert steps >= 1
-
-        if use_probs:
-            cell_probs = self.cell_probs
-        else:
-            cell_probs = np.zeros_like(self.cell_probs)
-            cell_probs[self.active_cells] = 1
-
-        segment_probs = np.zeros_like(self.b)
-        # non-zero segments' id
-        segments_in_use = np.flatnonzero(np.sum(self.receptive_fields, axis=-1))
-        if len(segments_in_use) > 0:
-            w = self.w[segments_in_use]
-            nu = self.nu[segments_in_use]
-            b = self.b[segments_in_use]
-            beta = self.beta[segments_in_use]
-            f = self.receptive_fields[segments_in_use]
-            cells_with_segments, indices = np.unique(
-                self._cells_for_segments(segments_in_use),
-                return_index=True
-            )
-
-            for step in range(steps):
-                # p(s|d=1)
-                synapse_probs_true = np.power((1 - w), 1 - cell_probs) * np.power(w, cell_probs)
-                # p(s|d=0)
-                synapse_probs_false = np.power((1 - nu), 1 - cell_probs) * np.power(nu, cell_probs)
-
-                likelihood_true = np.prod(synapse_probs_true, axis=-1, where=f)
-                likelihood_false = np.prod(synapse_probs_false, axis=-1, where=f)
-
-                norm = b * likelihood_true + (1 - b) * likelihood_false
-                segment_probs[segments_in_use] = np.divide(
-                    b * likelihood_true, norm,
-                    out=np.zeros_like(b, dtype=REAL64_DTYPE), where=(norm != 0)
-                )
-
-                not_active_prob = np.power((1 - beta), segment_probs[segments_in_use])
-                not_active_prob = np.multiply.reduceat(not_active_prob, indices)
-
-                cell_probs = np.zeros_like(self.cell_probs)
-                cell_probs[cells_with_segments] = 1 - not_active_prob
-        else:
-            cell_probs = np.zeros_like(self.cell_probs)
-
-        self.predicted_segments = np.flatnonzero(
-            np.random.random(segment_probs.size) < segment_probs
-        )
-        self.segment_probs = segment_probs
-        self.cell_probs = cell_probs
-
-        cell_probs = 1 - cell_probs.reshape((self.n_columns, -1))
-        self.column_probs = 1 - np.prod(cell_probs, axis=-1)
-
-    def _update_weights(
-            self,
-            new_active_segments,
-            true_positive_segments,
-            false_positive_segments
-    ):
-        active_segments_dense = np.zeros_like(self.b)
-        active_segments_dense[true_positive_segments] = 1
-
-        old_winner_cells_dense = np.zeros_like(self.cell_probs)
-        old_winner_cells_dense[self.winner_cells] = 1
-
-        old_active_cells_dense = np.zeros_like(self.cell_probs)
-        old_active_cells_dense[self.active_cells] = 1
-
-        # init new segments
-        if len(new_active_segments) > 0:
-            self.w[new_active_segments] = self.init_w
-            self.nu[new_active_segments] = self.init_nu
-            self.b[new_active_segments] = self.init_b
-            self.beta[new_active_segments] = self.init_beta
-            self.receptive_fields[new_active_segments] = old_winner_cells_dense
-
-        # update dendrites activity
-        b_deltas = active_segments_dense - self.b
-        self.b += self.b_lr * b_deltas
-
-        self.b = np.clip(self.b, 0, 1)
-
-        # update segment reliability
-        if len(true_positive_segments) > 0:
-            self.beta[true_positive_segments] += self.beta_lr * (
-                    1 - self.beta[true_positive_segments])
-        if len(false_positive_segments) > 0:
-            self.beta[false_positive_segments] -= self.beta_lr * self.beta[false_positive_segments]
-
-        self.beta = np.clip(self.beta, 0, 1)
-
-        # update conditional probs
-        if len(true_positive_segments) > 0:
-            w_true_positive = self.w[true_positive_segments]
-            w_deltas_tpos = old_active_cells_dense - w_true_positive
-            w_deltas_tpos[~self.receptive_fields[true_positive_segments]] = 0
-
-            self.w[true_positive_segments] += self.w_lr * w_deltas_tpos
-            self.receptive_fields[true_positive_segments] = (self.receptive_fields[
-                                                                 true_positive_segments] + old_winner_cells_dense).astype(
-                'bool'
-            )
-
-        nu_deltas = old_active_cells_dense - self.nu
-        nu_deltas[~self.receptive_fields] = 0
-        nu_deltas[true_positive_segments] = 0
-        self.nu += self.nu_lr * nu_deltas
-
-        self.w = np.clip(self.w, 0, 1)
-        self.nu = np.clip(self.nu, 0, 1)
-
-        # prune zero synapses
-        self.receptive_fields[self.w < EPS] = 0
-
-        # reset zero segments
-        zero_segments = np.flatnonzero(np.sum(self.receptive_fields, axis=-1) == 0)
-        self.b[zero_segments] = 0
-
-    def _calculate_learning(self, bursting_columns, correct_predicted_cells):
-        true_positive_segments, false_positive_segments = setCompare(
-            self.predicted_segments,
-            correct_predicted_cells,
-            aKey=self._cells_for_segments(self.predicted_segments),
-            leftMinusRight=True
-        )
-        # choose cells with the least amount of segments in bursting columns
-        cells_candidates = getAllCellsInColumns(
-            bursting_columns,
-            self.cells_per_column
-        )
-        tiebreaker = self.rng.random(cells_candidates.size)
-
-        segments_in_use = np.flatnonzero(np.sum(self.receptive_fields, axis=-1))
-
-        score = np.zeros_like(self.cell_probs)
-        if len(segments_in_use) > 0:
-            cells, counts = np.unique(self._cells_for_segments(segments_in_use), return_counts=True)
-            score[cells] = counts
-
-        cells_scores = -score[cells_candidates] + tiebreaker * _TIE_BREAKER_FACTOR
-        cells_to_grow_segment = cells_candidates[
-            argmaxMulti(
-                cells_scores,
-                self._columns_for_cells(cells_candidates)
-            )
-        ]
-        # choose the least used segment on cells
-        segments_candidates = self._get_all_segments_in_cells(cells_to_grow_segment)
-        tiebreaker = self.rng.random(segments_candidates.size)
-        segments_scores = -self.b[segments_candidates] + tiebreaker * _TIE_BREAKER_FACTOR
-        new_active_segments = segments_candidates[
-            argmaxMulti(
-                segments_scores,
-                self._cells_for_segments(segments_candidates)
-            )
-        ]
-
-        return (true_positive_segments.astype(UINT_DTYPE),
-        false_positive_segments.astype(UINT_DTYPE),
-        new_active_segments.astype(UINT_DTYPE),
-        cells_to_grow_segment.astype(UINT_DTYPE))
-
-    def _get_all_segments_in_cells(self, cells):
-        return ((cells * self.max_segments_per_cell).reshape((-1, 1)) + np.arange(
-            self.max_segments_per_cell, dtype="uint32"
-        )).flatten()
-
-    def _columns_for_cells(self, cells):
-        """
-        Calculates column numbers for cells
-        :param cells: numpy array of cells id
-        :return: numpy array of columns id for every cell
-        """
-
-        columns = cells // self.cells_per_column
-        return columns.astype(UINT_DTYPE)
-
-    def _cells_for_segments(self, segments):
-        """
-        Calculate cell numbers for segments
-        :param segments: numpy array of segment id
-        :return: numpy array of cell id for every segment
-        """
-        cells = segments // self.max_segments_per_cell
-        return cells.astype(UINT_DTYPE)
-
-    def _filter_segments_by_cell(self, segments, cells, invert=False):
-        mask = np.isin(self._cells_for_segments(segments), cells, invert=invert)
-        return segments[mask]
-
-
 class HybridNaiveBayesTM(GeneralFeedbackTM):
     def __init__(
             self,
@@ -407,6 +54,7 @@ class HybridNaiveBayesTM(GeneralFeedbackTM):
 
         self.segments_in_use_basal = np.empty(0, dtype=UINT_DTYPE)
         self.segments_in_use_apical = np.empty(0, dtype=UINT_DTYPE)
+        self.segments_in_use_inhib = np.empty(0, dtype=UINT_DTYPE)
 
         # probabilities
         self.column_probs = np.zeros(
@@ -423,6 +71,9 @@ class HybridNaiveBayesTM(GeneralFeedbackTM):
         )
         self.segment_probs_apical = np.zeros(
             self.context_cells * self.max_segments_per_cell_apical, dtype=REAL64_DTYPE
+        )
+        self.cluster_probs = np.zeros(
+            max_interneurons, dtype=REAL64_DTYPE
         )
 
         # ---------------
@@ -602,21 +253,24 @@ class HybridNaiveBayesTM(GeneralFeedbackTM):
         )
         self.correct_predicted_cells.sparse = correct_predicted_cells
         new_active_cells = np.concatenate(
-            (correct_predicted_cells,
-            getAllCellsInColumns(
-                bursting_columns,
-                self.cells_per_column
-            ) + self.local_range[0])
+            (
+                correct_predicted_cells,
+                getAllCellsInColumns(
+                    bursting_columns,
+                    self.cells_per_column
+                ) + self.local_range[0])
         )
 
-        (learning_active_basal_segments,
-        learning_matching_basal_segments,
-        learning_matching_apical_segments,
-        cells_to_grow_apical_segments,
-        basal_segments_to_punish,
-        apical_segments_to_punish,
-        cells_to_grow_apical_and_basal_segments,
-        new_winner_cells) = self._calculate_learning(bursting_columns, correct_predicted_cells)
+        (
+            learning_active_basal_segments,
+            learning_matching_basal_segments,
+            learning_matching_apical_segments,
+            cells_to_grow_apical_segments,
+            basal_segments_to_punish,
+            apical_segments_to_punish,
+            cells_to_grow_apical_and_basal_segments,
+            new_winner_cells
+        ) = self._calculate_learning(bursting_columns, correct_predicted_cells)
 
         # Learn
         if learn:
@@ -681,8 +335,10 @@ class HybridNaiveBayesTM(GeneralFeedbackTM):
                 new_apical_segments = self._learn_on_new_segments(
                     self.apical_connections,
                     np.concatenate(
-                        (cells_to_grow_apical_segments,
-                        cells_to_grow_apical_and_basal_segments)
+                        (
+                            cells_to_grow_apical_segments,
+                            cells_to_grow_apical_and_basal_segments
+                        )
                     ),
                     self.active_cells_feedback.sparse,
                     self.sample_size_apical, self.max_synapses_per_segment_apical,
@@ -719,7 +375,7 @@ class HybridNaiveBayesTM(GeneralFeedbackTM):
         self.anomaly.append(anomaly)
         self.anomaly.pop(0)
 
-    def predict_columns(self, use_probs=False, update_segments=True):
+    def predict_columns_density(self, use_probs=False, update_receptive_fields=True):
         if use_probs:
             cell_probs_context = self.cell_probs_context
             cell_probs_feedback = self.cell_probs_feedback
@@ -729,8 +385,16 @@ class HybridNaiveBayesTM(GeneralFeedbackTM):
             cell_probs_feedback = np.zeros_like(self.cell_probs_feedback)
             cell_probs_feedback[self.get_active_cells_feedback()] = 1
 
-        if update_segments:
-            self._update_segments_in_use(sort=True)
+        if update_receptive_fields:
+            self.segments_in_use_basal = self._update_segments_in_use(
+                self.receptive_fields_basal,
+                self.basal_connections,
+                sort=True)
+
+            self.segments_in_use_apical = self._update_segments_in_use(
+                self.receptive_fields_apical,
+                self.apical_connections,
+                sort=True)
 
         if len(self.segments_in_use_basal) > 0:
             cells_for_basal_segments = self.basal_connections.mapSegmentsToCells(
@@ -852,14 +516,17 @@ class HybridNaiveBayesTM(GeneralFeedbackTM):
 
         self.cell_probs_context = cell_probs_context
 
-        cell_probs_context = 1 - cell_probs_context.reshape((self.columns, -1))
-        self.column_probs = 1 - np.prod(cell_probs_context, axis=-1)
+        self.column_probs = np.max(self.cell_probs_context.reshape((self.columns, -1)), axis=-1)
 
-    def sample_cells(self):
-        # non-zero segments' id
-        segments_in_use = np.flatnonzero(np.sum(self.receptive_fields_inhib, axis=-1))
-        theta = self.theta[segments_in_use]
-        f = self.receptive_fields_inhib[segments_in_use]
+    def predict_cluster_density(self, update_receptive_fields=True):
+        if update_receptive_fields:
+            self.segments_in_use_inhib = self._update_segments_in_use(
+                self.receptive_fields_inhib,
+                sort=False
+            )
+
+        theta = self.theta[self.segments_in_use_inhib]
+        f = self.receptive_fields_inhib[self.segments_in_use_inhib]
 
         # begging
         norm = np.sum(theta, axis=-1, where=f)
@@ -877,11 +544,13 @@ class HybridNaiveBayesTM(GeneralFeedbackTM):
         if norm2 > 1:
             cluster_probs /= norm2
 
-        cluster_probs = np.append(cluster_probs, none_prob)
-        candidates = np.append(segments_in_use, -1)
+        self.cluster_probs = np.append(cluster_probs, none_prob)
+
+    def sample_cells(self):
+        candidates = np.append(self.segments_in_use_inhib, -1)
 
         # choose cluster
-        segment = self.np_rng.choice(candidates, 1, p=cluster_probs)
+        segment = self.np_rng.choice(candidates, 1, p=self.cluster_probs)
 
         # sample cells from cluster
         if segment != -1:
@@ -891,6 +560,44 @@ class HybridNaiveBayesTM(GeneralFeedbackTM):
             cells = np.empty(0, dtype=UINT_DTYPE)
 
         return cells
+
+    def predict_n_step_density(self, n_steps, mc_iterations=200):
+        # update fields just once
+        self.segments_in_use_basal = self._update_segments_in_use(
+            self.receptive_fields_basal,
+            self.basal_connections,
+            sort=True
+        )
+
+        self.segments_in_use_apical = self._update_segments_in_use(
+            self.receptive_fields_apical,
+            self.apical_connections,
+            sort=True
+        )
+
+        self.segments_in_use_inhib = self._update_segments_in_use(
+            self.receptive_fields_inhib,
+            sort=False
+        )
+
+        dist_curr_step = self.cell_probs_context
+        dist_next_step = np.zeros_like(dist_curr_step)
+
+        for step in range(1, n_steps):
+            for i in range(mc_iterations):
+                self.cell_probs_context = dist_curr_step
+                self.predict_cluster_density(update_receptive_fields=False)
+                active_cells = self.sample_cells()
+                self.set_active_context_cells(active_cells)
+                self.predict_columns_density(update_receptive_fields=False)
+
+                dist_next_step += 1 / (i + 1) * (self.cell_probs_context - dist_next_step)
+
+            dist_curr_step = np.copy(dist_next_step)
+            dist_next_step = np.zeros_like(dist_curr_step)
+
+        self.cell_probs_context = dist_curr_step
+        self.column_probs = np.max(self.cell_probs_context.reshape((self.columns, -1)), axis=-1)
 
     def _learn_inhib_cell(self, winner_cells):
         self.presynaptic_inhib_cells.sparse = winner_cells
@@ -958,32 +665,20 @@ class HybridNaiveBayesTM(GeneralFeedbackTM):
 
             self.theta = np.clip(self.theta, 0, 1)
 
-    def _update_segments_in_use(self, sort=True):
-        # basal
-        segments_in_use = np.flatnonzero(np.sum(self.receptive_fields_basal, axis=-1))
+    @staticmethod
+    def _update_segments_in_use(receptive_fields, connections=None, sort=True):
+        assert not (sort and (connections is None))
+
+        segments_in_use = np.flatnonzero(np.sum(receptive_fields, axis=-1))
 
         if sort and (len(segments_in_use) > 0):
-            cells_for_segments = self.basal_connections.mapSegmentsToCells(segments_in_use) - \
-                                 self.local_range[0]
+            cells_for_segments = connections.mapSegmentsToCells(segments_in_use)
 
             sorter = np.argsort(cells_for_segments)
 
             segments_in_use = segments_in_use[sorter]
 
-            self.segments_in_use_basal = segments_in_use
-
-        # apical
-        segments_in_use = np.flatnonzero(np.sum(self.receptive_fields_apical, axis=-1))
-
-        if sort and (len(segments_in_use) > 0):
-            cells_for_segments = self.apical_connections.mapSegmentsToCells(segments_in_use) - \
-                                 self.feedback_range[0]
-
-            sorter = np.argsort(cells_for_segments)
-
-            segments_in_use = segments_in_use[sorter]
-
-            self.segments_in_use_apical = segments_in_use
+        return segments_in_use
 
     def _learn_on_new_segments(
             self, connections: Connections, new_segment_cells, growth_candidates, sample_size,
