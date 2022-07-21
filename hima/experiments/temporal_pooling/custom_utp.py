@@ -74,9 +74,13 @@ class CustomUtp:
         self.history_learning_enabled = history_learning_enabled
         self.limit_union_cells = limit_union_cells
 
-        # TODO: it smells, rename it at least
-        # Fix: I renamed, this var was necessary for cutting activations
-        self._max_union_cells = self.cells_in_union
+    @property
+    def output_sdr_size(self):
+        return np.prod(self._shape)
+
+    @property
+    def n_active_bits(self):
+        return self.cells_in_union
 
     def set_receptive_fields(self):
         for cell in self.receptive_fields:
@@ -186,7 +190,7 @@ class CustomUtp:
         else:
             self._union_sdr.dense = self._pooling_activations != 0
 
-    def compute(self, active_neurons: SDR, predicted_neurons: SDR, learn: bool = True):
+    def compute(self, active_neurons: SDR, predicted_neurons: SDR, learn: bool = True) -> SDR:
         overlap = self.count_overlap(active_neurons, predicted_neurons)
         winners = self.choose_winners(overlap)
 
@@ -198,6 +202,8 @@ class CustomUtp:
 
         if learn:
             self.update_permanences(predicted_neurons, winners)
+
+        return self.getUnionSDR()
 
     def getUnionSDR(self):
         return self._union_sdr
