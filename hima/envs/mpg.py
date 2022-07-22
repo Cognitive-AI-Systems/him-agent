@@ -16,12 +16,12 @@ class MarkovProcessGrammar:
             autoreset=False,
             seed=None
     ):
-        transition_probs = np.array(transition_probs)
+        transition_probs = np.array(transition_probs, dtype=np.float)
         norm = transition_probs.sum(axis=-1).reshape(-1, 1)
         norm_transition_probs = np.divide(
             transition_probs, norm,
-            where=(norm != 0),
-            out=np.zeros_like(transition_probs)
+            where=(norm != 0.0),
+            out=np.zeros_like(transition_probs, dtype=np.float)
         )
 
         self.terminal_states = np.flatnonzero(norm == 0)
@@ -37,13 +37,18 @@ class MarkovProcessGrammar:
         self.current_state = initial_state
         self.autoreset = autoreset
 
-        self.letter_probs = np.zeros((len(self.states), len(self.alphabet)))
+        self.letter_probs = self.init_letter_probs()
+
+        self.rng = np.random.default_rng(seed)
+
+    def init_letter_probs(self):
+        letter_probs = np.zeros((len(self.states), len(self.alphabet)))
         for state in self.states:
             for i, letter in enumerate(self.transition_letters[state]):
                 if letter != 0:
-                    self.letter_probs[state, self.char_to_num[letter]] = self.transition_probs[state, i]
-
-        self.rng = np.random.default_rng(seed)
+                    letter_probs[state, self.char_to_num[letter]] = self.transition_probs[
+                        state, i]
+        return letter_probs
 
     def set_current_state(self, state):
         self.current_state = state
@@ -79,3 +84,47 @@ class MarkovProcessGrammar:
         states_probs = np.linalg.matrix_power(self.transition_probs, steps)
         return np.dot(states_probs, self.letter_probs)[from_state]
 
+
+class MultiMarkovProcessGrammar(MarkovProcessGrammar):
+    def __init__(
+            self,
+            policy_transition_probs,
+            policy_transition_letters,
+            alphabet,
+            initial_state,
+            initial_policy,
+            autoreset=False,
+            seed=None):
+
+        super(MultiMarkovProcessGrammar, self).__init__(
+            policy_transition_probs[initial_policy],
+            policy_transition_letters[initial_policy],
+            alphabet,
+            initial_state,
+            autoreset,
+            seed
+        )
+
+        self.initial_policy = initial_policy
+        self.current_policy = initial_policy
+
+        transition_probs = np.array(policy_transition_probs, dtype=np.float)
+        norm = transition_probs.sum(axis=-1)[:, :, None]
+        norm_transition_probs = np.divide(
+            transition_probs, norm,
+            where=(norm != 0),
+            out=np.zeros_like(transition_probs)
+        )
+        self.policy_transition_probs = norm_transition_probs
+        self.policy_transition_letters = policy_transition_letters
+
+    def set_policy(self, policy_id):
+        self.current_policy = policy_id
+        self.transition_probs = self.policy_transition_probs[policy_id]
+        self.transition_letters = self.policy_transition_letters[policy_id]
+        self.letter_probs = self.init_letter_probs()
+
+    def reset(self):
+        super(MultiMarkovProcessGrammar, self).reset()
+        self.current_policy = self.initial_policy
+        self.set_policy(self.initial_policy)
