@@ -15,7 +15,7 @@ def resolve_data_generator(
     generator_config, generator_type = extracted_type(generator_config)
 
     if generator_type == 'synthetic_sequences':
-        from hima.experiments.temporal_pooling.blocks.dataset_synth_sequences import (
+        from hima.experiments.temporal_pooling.new.blocks.dataset_synth_sequences import (
             SyntheticSequencesGenerator
         )
         generator_config = resolve_init_params(generator_config, **induction_registry)
