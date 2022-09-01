@@ -15,8 +15,5 @@ def resolve_run_setup(config: dict, run_setup_config: Union[dict, str], experime
     elif experiment_type == 'observations':
         from hima.experiments.temporal_pooling.test_on_states import RunSetup
         return RunSetup(**run_setup_config)
-    elif experiment_type == 'layered':
-        from hima.experiments.temporal_pooling.test_on_obs_layered import RunSetup
-        return RunSetup(**run_setup_config)
     else:
         KeyError(f'Experiment type {experiment_type} is not supported')
