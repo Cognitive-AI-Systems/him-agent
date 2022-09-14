@@ -8,6 +8,7 @@ import numpy as np
 
 from hima.common.sdr import SparseSdr
 from hima.common.sds import Sds
+from hima.common.utils import isnone
 from hima.experiments.temporal_pooling.new.metrics import (
     standardize_sample_distribution,
     sequence_similarity_elementwise, distribution_similarity, DISTR_SIM_PMF,
@@ -15,6 +16,13 @@ from hima.experiments.temporal_pooling.new.metrics import (
 )
 from hima.experiments.temporal_pooling.new.stats.sdr_tracker import SdrSequence, SeqHistogram
 from hima.experiments.temporal_pooling.new.stats.tracker import Tracker, TMetrics
+
+
+# 1. offline means we first collect full sequence then find its cross similarity to the others
+# 2. online means we calculate cross similarity at each step (i.e. for each of the sequence's
+#   prefix) and then average it over time steps to get the result
+# NB: online version estimates how similar the current sequence looks like to the already
+#   seen sequences in real time, while the offline version makes posterior comparison.
 
 
 class SimilarityMatrix(Tracker):
@@ -26,32 +34,20 @@ class SimilarityMatrix(Tracker):
 
     # mean: mean/std; min: min/max-min; no: no normalization
     normalization: str
-
-    # 1. offline means we first collect full sequence then find its cross similarity to the others
-    # 2. online means we calculate cross similarity at each step (i.e. for each of the sequence's
-    #   prefix) and then average it over time steps to get the result
-    # NB: online version estimates how similar the current sequence looks like to the already
-    #   seen sequences in real time, while the offline version makes posterior comparison.
-    online: bool
-
     symmetrical: bool
-    discount: float
 
     current_seq_id: Optional[int]
     current_seq: SdrSequence
 
     def __init__(
-            self, tag: str, n_sequences: int, sds: Sds,
-            normalization: str = NO_NORMALIZATION,
-            discount: float = 1., symmetrical: bool = False
+            self, tag: str, n_sequences: int, sds: Sds, *,
+            normalization: str = None, symmetrical: bool = False
     ):
         self.tag = tag
         self.n_sequences = n_sequences
         self.sds = sds
-        self.normalization = normalization
-
+        self.normalization = isnone(normalization, NO_NORMALIZATION)
         self.symmetrical = symmetrical
-        self.discount = discount
 
         self.current_seq_id = None
         self.current_seq = []
@@ -99,14 +95,11 @@ class SimilarityMatrix(Tracker):
 class OfflineElementwiseSimilarityMatrix(SimilarityMatrix):
     sequences: list[Optional[SdrSequence]]
 
-    def __init__(
-            self, n_sequences: int, sds: Sds,
-            normalization: str, discount: float, symmetrical: bool
-    ):
+    def __init__(self, n_sequences: int, sds: Sds, *, normalization: str, symmetrical: bool):
         self.sequences = [None] * n_sequences
         super(OfflineElementwiseSimilarityMatrix, self).__init__(
-            tag='el', n_sequences=n_sequences, sds=sds,
-            normalization=normalization, discount=discount, symmetrical=symmetrical
+            tag='off_el', n_sequences=n_sequences, sds=sds,
+            normalization=normalization, symmetrical=symmetrical
         )
 
     def on_sequence_finished(self):
@@ -122,36 +115,35 @@ class OfflineElementwiseSimilarityMatrix(SimilarityMatrix):
                 self.mx[i, j] = sequence_similarity_elementwise(
                     s1=self.sequences[i],
                     s2=self.sequences[j],
-                    discount=self.discount, symmetrical=self.symmetrical
+                    symmetrical=self.symmetrical
                 )
         self.mx = np.ma.array(self.mx, mask=diagonal_mask)
 
 
 class OfflinePmfSimilarityMatrix(SimilarityMatrix):
-    algorithm: str
+    distribution_metrics: str
+    pmf_decay: float
     pmfs: list[Optional[SeqHistogram]]
 
     def __init__(
-            self, n_sequences: int, sds: Sds,
-            normalization: str, discount: float, symmetrical: bool, algorithm: str
+            self, n_sequences: int, sds: Sds, *, normalization: str, symmetrical: bool,
+            distribution_metrics: str, pmf_decay: float
     ):
         self.pmfs = [None] * n_sequences
+        self.pmf_decay = pmf_decay
+        self.distribution_metrics = distribution_metrics
 
-        self.algorithm = algorithm
-        if algorithm == DISTR_SIM_PMF:
-            tag = 'pmf'
-        elif algorithm == DISTR_SIM_KL:
-            tag = '1-nkl'
-        else:
-            raise KeyError(f'Algorithm {algorithm} is not supported')
-
+        tag = get_distribution_metrics_tag(distribution_metrics)
         super(OfflinePmfSimilarityMatrix, self).__init__(
-            tag=tag, n_sequences=n_sequences, sds=sds,
-            normalization=normalization, discount=discount, symmetrical=symmetrical
+            tag=f'off_{tag}', n_sequences=n_sequences, sds=sds,
+            normalization=normalization, symmetrical=symmetrical
         )
 
     def on_sequence_finished(self):
-        self.pmfs[self.current_seq_id] = aggregate_pmf(seq=self.current_seq, sds=self.sds)
+        self.pmfs[self.current_seq_id] = aggregate_pmf(
+            seq=self.current_seq, sds=self.sds,
+            decay=self.pmf_decay
+        )
 
     def on_epoch_finished(self):
         n = self.n_sequences
@@ -163,22 +155,24 @@ class OfflinePmfSimilarityMatrix(SimilarityMatrix):
                 mx[i, j] = distribution_similarity(
                     p=self.pmfs[i],
                     q=self.pmfs[j],
-                    algorithm=self.algorithm, sds=self.sds, symmetrical=self.symmetrical
+                    algorithm=self.distribution_metrics, sds=self.sds, symmetrical=self.symmetrical
                 )
         self.mx = np.ma.array(mx, mask=diagonal_mask)
 
 
 class OnlineElementwiseSimilarityMatrix(SimilarityMatrix):
     sequences: list[Optional[SdrSequence]]
+    online_similarity_decay: float
 
     def __init__(
-            self, n_sequences: int, sds: Sds,
-            normalization: str, discount: float, symmetrical: bool
+            self, n_sequences: int, sds: Sds, *, normalization: str, symmetrical: bool,
+            online_similarity_decay: float,
     ):
         self.sequences = [None] * n_sequences
+        self.online_similarity_decay = online_similarity_decay
         super(OnlineElementwiseSimilarityMatrix, self).__init__(
-            tag='prfx_el', n_sequences=n_sequences, sds=sds,
-            normalization=normalization, discount=discount, symmetrical=symmetrical
+            tag='on_el', n_sequences=n_sequences, sds=sds,
+            normalization=normalization, symmetrical=symmetrical
         )
 
     def on_sequence_finished(self):
@@ -196,7 +190,8 @@ class OnlineElementwiseSimilarityMatrix(SimilarityMatrix):
                 similarity_sum[j] += sequence_similarity_elementwise(
                     s1=self.current_seq[:prefix_size],
                     s2=self.sequences[j][:prefix_size],
-                    discount=self.discount, symmetrical=self.symmetrical
+                    discount=self.online_similarity_decay,
+                    symmetrical=self.symmetrical
                 )
 
         # store mean similarity
@@ -211,26 +206,24 @@ class OnlineElementwiseSimilarityMatrix(SimilarityMatrix):
 
 
 class OnlinePmfSimilarityMatrix(SimilarityMatrix):
-    algorithm: str
+    distribution_metrics: str
+    online_similarity_decay: float
+    pmf_decay: float
     pmfs: list[Optional[SeqHistogram]]
 
     def __init__(
-            self, n_sequences: int, sds: Sds,
-            normalization: str, discount: float, symmetrical: bool, algorithm: str
+            self, n_sequences: int, sds: Sds, normalization: str, symmetrical: bool,
+            distribution_metrics: str, online_similarity_decay: float, pmf_decay: float
     ):
         self.pmfs = [None] * n_sequences
+        self.online_similarity_decay = online_similarity_decay
+        self.pmf_decay = pmf_decay
+        self.distribution_metrics = distribution_metrics
 
-        self.algorithm = algorithm
-        if algorithm == DISTR_SIM_PMF:
-            tag = 'pmf'
-        elif algorithm == DISTR_SIM_KL:
-            tag = '1-nkl'
-        else:
-            raise KeyError(f'Algorithm {algorithm} is not supported')
-
+        tag = get_distribution_metrics_tag(distribution_metrics)
         super(OnlinePmfSimilarityMatrix, self).__init__(
-            tag=tag, n_sequences=n_sequences, sds=sds,
-            normalization=normalization, discount=discount, symmetrical=symmetrical
+            tag=f'on_{tag}', n_sequences=n_sequences, sds=sds,
+            normalization=normalization, symmetrical=symmetrical
         )
 
     def on_sequence_finished(self):
@@ -253,9 +246,10 @@ class OnlinePmfSimilarityMatrix(SimilarityMatrix):
                     continue
                 similarity_sum[j] += distribution_similarity(
                     p=prefix_pmf, q=self.pmfs[j],
-                    algorithm=self.algorithm, sds=self.sds, symmetrical=self.symmetrical
+                    algorithm=self.distribution_metrics, sds=self.sds, symmetrical=self.symmetrical
                 )
 
+        # FIXME: use online_similarity_decay
         # update mean similarity for the entire `current_seq_id` row
         mean_similarity = similarity_sum / n_seq_elements
         for j in range(self.n_sequences):
@@ -268,11 +262,21 @@ class OnlinePmfSimilarityMatrix(SimilarityMatrix):
         self.pmfs[self.current_seq_id] = prefix_pmf
 
     def _update_pmf(self, sdr: SparseSdr, histogram: SeqHistogram, histogram_sum: float):
-        if self.discount < 1.:
+        if self.pmf_decay < 1.:
             # discount preserving `hist / step = 1 * active_size`
-            histogram *= self.discount
-            histogram_sum *= self.discount
+            histogram *= self.pmf_decay
+            histogram_sum *= self.pmf_decay
 
         # add new sdr to pmf
         histogram[sdr] += 1
         return histogram_sum + 1
+
+
+def get_distribution_metrics_tag(distribution_metrics: str) -> str:
+    if distribution_metrics == DISTR_SIM_PMF:
+        tag = 'pmf'
+    elif distribution_metrics == DISTR_SIM_KL:
+        tag = '1-nkl'
+    else:
+        raise KeyError(f'Distribution metrics {distribution_metrics} is not supported')
+    return tag
