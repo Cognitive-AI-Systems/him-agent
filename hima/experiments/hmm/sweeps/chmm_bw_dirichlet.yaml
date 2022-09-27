@@ -9,9 +9,9 @@ parameters:
   run.seed:
     values: [43228, 78273, 83207]
   hmm.learning_mode:
-    values: ['bw', 'bw_base']
+    values: ['bw_base']
   hmm.batch_size:
-    values: [1, 10, 100, 200, 500, 1000, 4999]
+    values: [1, 100, 500]
   hmm.lr:
     values: [0.01, 0.1, 0.5]
   hmm.initialization:
@@ -22,5 +22,5 @@ command:
   - ${env}
   - python
   - ${program}
-  - configs/hmm_runner
+  - configs/hmm_runner.yaml
   - ${args}
