@@ -1,5 +1,6 @@
 # Hierarchical Intrinsically Motivated Agent - HIMA
 
+
 - [Hierarchical Intrinsically Motivated Agent - HIMA](#hierarchical-intrinsically-motivated-agent---hima)
   - [The Repository](#the-repository)
   - [Hierarchical Intrinsically Motivated Agent](#hierarchical-intrinsically-motivated-agent)
@@ -8,8 +9,9 @@
   - [Repository structure](#repository-structure)
   - [Run examples](#run-examples)
     - [How to run HIMA agent](#how-to-run-hima-agent)
-      - [Run one experiment](#run-one-experiment)
-      - [Run Sweep](#run-sweep)
+    - [Run one experiment](#run-one-experiment)
+    - [Run Sweep](#run-sweep)
+  - [Cite us](#cite-us)
   - [License](#license)
 
 ## The Repository
@@ -66,7 +68,7 @@ pip install -e .
 
 ## Repository structure
 
-- `hima/` - HIMA package `hima` sources
+- `hima/` - HIMA package sources
 
 ## Run examples
 
@@ -74,7 +76,7 @@ pip install -e .
 
 Sign up to [wandb](https://wandb.ai/) and get access token in your profile settings to authorize locally further on.
 
-#### Run one experiment
+### Run one experiment
 
 ``` bash
 # cd to the package sources root
@@ -89,7 +91,7 @@ python run_agent.py <environment>/<config_name>
 
 Do not forget to change `entity` parameter in the corresponding config file to match your [wandb](https://wandb.ai/) login. When wandb asks you to login for the first time, use your access token obtained earlier.
 
-#### Run Sweep
+### Run Sweep
 
 Wandb [sweep](https://docs.wandb.ai/guides/sweeps) runs series of experiments with different seeds and parameters.
 
@@ -105,6 +107,25 @@ wandb sweep sweep/<sweep config name>
 
 # replace <sweep id> with the returned id
 python scripts/run_agents.py -n n_processes -c "wandb agent <sweep id>"
+```
+
+## Cite us
+
+If you use this repository in your research or wish to cite it, please make a reference to the supporting paper:
+
+```latex
+@article{Dzhivelikian_Latyshev_Kuderov_Panov_2022,
+  title        = {Hierarchical intrinsically motivated agent planning behavior with dreaming in grid environments},
+  volume       = {9},
+  rights       = {All rights reserved},
+  issn         = {2198-4026},
+  doi          = {10.1186/s40708-022-00156-6},
+  number       = {1},
+  journal      = {Brain Informatics},
+  author       = {Dzhivelikian, Evgenii and Latyshev, Artem and Kuderov, Petr and Panov, Aleksandr I.},
+  year         = {2022},
+  month        = {Apr},
+  pages        = {8},
 ```
 
 ## License
