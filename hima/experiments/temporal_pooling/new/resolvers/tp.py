@@ -5,11 +5,12 @@
 
 from hima.common.config_utils import TConfig, resolve_init_params
 from hima.experiments.temporal_pooling.new.blocks.graph import Block
+from hima.experiments.temporal_pooling.new.blocks.tp import TemporalPoolerBlock
 from hima.experiments.temporal_pooling.new.resolvers.graph import BlockResolver
 
 
 class TemporalPoolerResolver(BlockResolver):
-    family = 'temporal_pooler'
+    family = TemporalPoolerBlock.family
 
     @staticmethod
     def resolve(
@@ -23,6 +24,5 @@ class TemporalPoolerResolver(BlockResolver):
 
     @staticmethod
     def _resolve(tp_config: TConfig, block_id: int, block_name: str, **induction_registry) -> Block:
-        from hima.experiments.temporal_pooling.new.blocks.tp import TemporalPoolerBlock
         tp_config = resolve_init_params(tp_config, **induction_registry)
         return TemporalPoolerBlock(id=block_id, name=block_name, **tp_config)
