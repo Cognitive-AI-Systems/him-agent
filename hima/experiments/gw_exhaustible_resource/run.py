@@ -3,9 +3,7 @@
 #
 #  Licensed under the AGPLv3 license. See LICENSE in the project root for license information.
 
-from hima.common.run_utils import (
-    get_run_command_arg_parser, run_experiment
-)
+from hima.common.run.entrypoint import run_experiment, get_run_command_arg_parser
 from hima.experiments.gw_exhaustible_resource.runner import GwExhaustibleResource
 
 

@@ -14,9 +14,9 @@ import matplotlib.pyplot as plt
 import wandb
 import numpy as np
 
-from hima.common.run_utils import Runner
+from hima.common.run.runner import Runner
 from hima.common.plot_utils import transform_fig_to_image
-from hima.common.config_utils import TConfig
+from hima.common.config import TConfig
 from hima.envs.biogwlab.env import BioGwLabEnvironment
 from hima.envs.env import unwrap
 from hima.envs.biogwlab.environment import Environment
