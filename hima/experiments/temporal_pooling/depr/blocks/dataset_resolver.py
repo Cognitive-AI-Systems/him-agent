@@ -9,11 +9,11 @@ def resolve_data_generator(config: TConfig, **induction_registry):
     generator_config, generator_type = extracted_type(config['generator'])
 
     if generator_type == 'synthetic':
-        from hima.experiments.temporal_pooling.blocks.dataset_policies import SyntheticPoliciesGenerator
+        from hima.experiments.temporal_pooling.depr.blocks.dataset_policies import SyntheticPoliciesGenerator
         generator_config = resolve_init_params(generator_config, **induction_registry)
         return SyntheticPoliciesGenerator(config, **generator_config)
     elif generator_type == 'aai_rotation':
-        from hima.experiments.temporal_pooling.blocks.dataset_aai import AAIRotationsGenerator
+        from hima.experiments.temporal_pooling.depr.blocks.dataset_aai import AAIRotationsGenerator
         return AAIRotationsGenerator(**generator_config)
     else:
         raise KeyError(f'{generator_type} is not supported')
