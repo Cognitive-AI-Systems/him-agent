@@ -34,8 +34,6 @@ class DCHMM:
             factor_activation_threshold: int,
             initial_factor_value: float = 0,
             lr: float = 0.01,
-            max_kick_off: float = 0,
-            slope_kick_off: float = 0,
             beta: float = 0.0,
             punishment: float = 0.0,
             cell_activation_threshold: float = EPS,
@@ -108,8 +106,6 @@ class DCHMM:
         self.segment_activation_threshold = n_vars_per_factor
 
         self.lr = lr
-        self.max_kick_off = max_kick_off
-        self.slope_kick_off = slope_kick_off
         self.beta = beta
         self.punishment = punishment
 
@@ -136,7 +132,7 @@ class DCHMM:
 
         # each segment corresponds to a factor value
         self.initial_factor_value = initial_factor_value
-        self.sqrt_log_factor_values_per_segment = np.full(
+        self.log_factor_values_per_segment = np.full(
             self.total_segments,
             fill_value=self.initial_factor_value,
             dtype=REAL64_DTYPE
@@ -231,7 +227,7 @@ class DCHMM:
             if len(active_segments) > 0:
                 factors_for_active_segments = self.factor_for_segment[active_segments]
                 shifted_factor_value = np.expm1(
-                    np.square(self.sqrt_log_factor_values_per_segment[active_segments])
+                    self.log_factor_values_per_segment[active_segments]
                 )
 
                 likelihood = self.forward_messages[self.receptive_fields[active_segments]]
@@ -380,21 +376,23 @@ class DCHMM:
         cells_for_segments_reinforce = self.connections.mapSegmentsToCells(segments_to_reinforce)
         cells_for_segments_punish = self.connections.mapSegmentsToCells(segments_to_punish)
 
-        w = self.sqrt_log_factor_values_per_segment[segments_to_reinforce]
-        kick_off = 1 / (1 + self.slope_kick_off * w)
-
-        self.sqrt_log_factor_values_per_segment[
+        self.log_factor_values_per_segment[
             segments_to_reinforce
         ] += self.lr * (
-                w + self.max_kick_off * kick_off
-        ) * (
                 1 - self.prediction[cells_for_segments_reinforce]
         )
 
-        w = self.sqrt_log_factor_values_per_segment[segments_to_punish]
-        self.sqrt_log_factor_values_per_segment[
+        self.log_factor_values_per_segment[
             segments_to_punish
-        ] -= self.punishment * w * self.prediction[cells_for_segments_punish]
+        ] -= self.punishment * self.prediction[cells_for_segments_punish]
+
+        self.log_factor_values_per_segment[segments_to_punish] = (
+            np.clip(
+                self.log_factor_values_per_segment[segments_to_punish],
+                a_min=0.0,
+                a_max=None
+            )
+        )
 
         segments = np.concatenate(
                 [
@@ -403,7 +401,7 @@ class DCHMM:
                 ]
             )
 
-        w = self.sqrt_log_factor_values_per_segment[segments]
+        w = self.log_factor_values_per_segment[segments]
 
         segments_to_prune = segments[np.abs(w) < self.segment_prune_threshold]
 
