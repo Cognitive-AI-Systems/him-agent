@@ -2,32 +2,13 @@
 #  All rights reserved.
 #
 #  Licensed under the AGPLv3 license. See LICENSE in the project root for license information.
-from typing import Any
 
 import numpy as np
 
 from hima.common.config import resolve_init_params, resolve_absolute_quantity, extracted
 from hima.common.sdr import SparseSdr
 from hima.common.sds import Sds
-from hima.common.utils import safe_divide
-from hima.experiments.temporal_pooling._depr.blocks.base_block_stats import BlockStats
 from hima.modules.htm.temporal_memory import DelayedFeedbackTM
-
-
-class TemporalMemoryBlockStats(BlockStats):
-    recall: float
-
-    def __init__(self, output_sds: Sds):
-        super(TemporalMemoryBlockStats, self).__init__(output_sds=output_sds)
-        self.recall = 0.
-
-    def update(self, active_cells: SparseSdr, correctly_predicted_cells: SparseSdr):
-        self.recall = safe_divide(correctly_predicted_cells.size, active_cells.size)
-
-    def step_metrics(self) -> dict[str, Any]:
-        return {
-            'recall': self.recall
-        }
 
 
 class ContextTemporalMemoryBlock:
@@ -42,8 +23,6 @@ class ContextTemporalMemoryBlock:
     tm: DelayedFeedbackTM
     tm_config: dict
 
-    stats: TemporalMemoryBlockStats
-
     _apical_feedback: SparseSdr
 
     def __init__(self, ff_sds: Sds, bc_sds: Sds, **partially_resolved_tm_config):
@@ -57,7 +36,6 @@ class ContextTemporalMemoryBlock:
             active_size=self.feedforward_sds.active_size
         )
         self.tm_config = partially_resolved_tm_config
-        self.stats = TemporalMemoryBlockStats(output_sds=self.output_sds)
 
     @property
     def tag(self) -> str:
@@ -80,9 +58,6 @@ class ContextTemporalMemoryBlock:
         self.tm.reset()
         self._apical_feedback = []
 
-    def reset_stats(self):
-        self.stats = TemporalMemoryBlockStats(output_sds=self.output_sds)
-
     def compute(
             self, feedforward_input: SparseSdr, basal_context: SparseSdr, learn: bool
     ) -> tuple[SparseSdr, SparseSdr]:
@@ -103,10 +78,6 @@ class ContextTemporalMemoryBlock:
         active_cells = np.array(tm.get_active_cells(), copy=True)
         correctly_predicted_cells = np.array(tm.get_correctly_predicted_cells(), copy=True)
 
-        self.stats.update(
-            active_cells=active_cells,
-            correctly_predicted_cells=correctly_predicted_cells
-        )
         return active_cells, correctly_predicted_cells
 
 
