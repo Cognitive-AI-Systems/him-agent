@@ -1,0 +1,697 @@
+#  Copyright (c) 2022 CogAI Lab.
+#  All rights reserved.
+#
+#  Licensed under the AGPLv3 license. See LICENSE in the project root for license information.
+
+from hima.modules.htm.temporal_memory import HtmTemporalMemory
+from hima.envs.mpg.mpg import MultiMarkovProcessGrammar, draw_mpg
+from hima.modules.htm.spatial_pooler import SPDecoder, HtmSpatialPooler
+from htm.bindings.sdr import SDR
+
+try:
+    from pinball import Pinball
+except ModuleNotFoundError:
+    Pinball = None
+
+import numpy as np
+from scipy.special import rel_entr
+import matplotlib.pyplot as plt
+from pathlib import Path
+import wandb
+import yaml
+import os
+import sys
+import ast
+import pickle
+import imageio
+
+
+class MPGTest:
+    def __init__(self, logger, conf):
+        self.seed = conf['run']['seed']
+
+        conf['hmm']['seed'] = self.seed
+        conf['env']['seed'] = self.seed
+
+        self.mpg = MultiMarkovProcessGrammar(**conf['env'])
+
+        self.n_obs_states = len(self.mpg.alphabet)
+
+        conf['hmm']['columnDimensions'] = [self.n_obs_states]
+
+        self.hmm = HtmTemporalMemory(**conf['hmm'])
+
+        self.active_columns = SDR(self.n_obs_states)
+
+        self.n_episodes = conf['run']['n_episodes']
+        self.smf_dist = conf['run']['smf_dist']
+        self.log_update_rate = conf['run']['update_rate']
+        self.max_steps = conf['run']['max_steps']
+        self.save_model = conf['run']['save_model']
+        self.n_steps = conf['run'].get('n_step_test', None)
+        if self.n_steps is not None:
+            self.mc_iterations = conf['run']['mc_iterations']
+
+        self.logger = logger
+
+        if self.logger is not None:
+            if self.n_steps is not None:
+                self.logger.define_metric(
+                    name='main_metrics/n_step_dkl',
+                    step_metric='prediction_step'
+                )
+
+            im_name = f'/tmp/mpg_{self.logger.name}.png'
+            draw_mpg(
+                im_name,
+                self.mpg.transition_probs,
+                self.mpg.transition_letters
+            )
+
+            self.logger.log({'mpg': wandb.Image(im_name)})
+
+    def run(self):
+        dist = np.zeros((len(self.mpg.states), len(self.mpg.alphabet) + 1))
+        dist_disp = np.zeros((len(self.mpg.states), len(self.mpg.alphabet) + 1))
+
+        true_dist = np.array([self.mpg.predict_letters(from_state=i) for i in self.mpg.states])
+        norm = true_dist.sum(axis=-1)
+        empty_prob = np.clip(1 - norm, 0, 1)
+        true_dist = np.hstack([true_dist, empty_prob.reshape(-1, 1)])
+
+        total_surprise = 0
+        total_dkl = 0
+
+        for i in range(self.n_episodes):
+            self.mpg.reset()
+            self.hmm.reset()
+
+            dkls = []
+            surprises = []
+            anomalies = []
+            word = []
+
+            steps = 0
+
+            while True:
+                prev_state = self.mpg.current_state
+
+                letter = self.mpg.next_state()
+
+                word.append(letter)
+
+                if letter is None:
+                    obs_state = []
+                else:
+                    obs_state = [self.mpg.char_to_num[letter]]
+
+                self.hmm.activateDendrites(learn=True)
+
+                column_probs = np.zeros(self.n_obs_states)
+                column_probs[
+                    self.hmm.cellsToColumns(
+                        self.hmm.getPredictiveCells()
+                    ).sparse
+                ] = 1
+
+                self.active_columns.sparse = obs_state
+                self.hmm.activateCells(self.active_columns, learn=True)
+                    
+                # metrics
+                if (letter is not None) and (prev_state != 0):
+                    # 1. surprise
+                    active_columns = np.arange(self.n_obs_states) == obs_state[0]
+                    surprise = - np.sum(np.log(column_probs[active_columns]))
+                    surprise += - np.sum(np.log(1 - column_probs[~active_columns]))
+
+                    surprises.append(surprise)
+                    total_surprise += surprise
+
+                # 2. distribution
+                column_probs = np.append(
+                    column_probs, np.clip(1 - column_probs.sum(), 0, 1)
+                )
+
+                delta = column_probs - dist[prev_state]
+                dist_disp[prev_state] += self.smf_dist * (
+                        np.power(delta, 2) - dist_disp[prev_state])
+                dist[prev_state] += self.smf_dist * delta
+
+                # 3. Kl distance
+                if prev_state != 0:
+                    dkl = min(
+                            rel_entr(true_dist[prev_state], column_probs).sum(),
+                            200.0
+                        )
+                    dkls.append(dkl)
+                    total_dkl += dkl
+
+                    # 4. anomaly
+                    anomalies.append(self.hmm.anomaly)
+
+                steps += 1
+
+                if letter is None:
+                    break
+
+                if steps >= self.max_steps:
+                    break
+
+            if self.logger is not None:
+                self.logger.log(
+                    {
+                        'main_metrics/surprise': np.array(surprises).mean(where=~np.isinf(np.array(surprises))),
+                        'main_metrics/anomaly': np.array(anomalies).mean(),
+                        'main_metrics/dkl': np.abs(dkls).mean(where=~np.isinf(np.array(dkls))),
+                        'main_metrics/total_surprise': total_surprise,
+                        'main_metrics/total_dkl': total_dkl,
+                        'connections/basal_segments': self.hmm.connections.numSegments(),
+                    }, step=i
+                )
+
+                if (self.log_update_rate is not None) and (i % self.log_update_rate == 0):
+                    kl_divs = rel_entr(true_dist, dist).sum(axis=-1)
+
+                    n_states = len(self.mpg.states)
+                    k = int(np.ceil(np.sqrt(n_states)))
+
+                    tick_labels = self.mpg.alphabet.copy()
+                    tick_labels.append('∅')
+
+                    fig, axs = plt.subplots(k, k)
+                    fig.tight_layout(pad=3.0)
+
+                    for n in range(n_states):
+                        ax = axs[n // k][n % k]
+                        ax.grid()
+                        ax.set_ylim(0, 1)
+                        ax.set_title(
+                            f's: {n}; ' + '$D_{KL}$: ' + f'{np.round(kl_divs[n], 2)}'
+                        )
+                        ax.bar(
+                            np.arange(dist[n].shape[0]),
+                            dist[n],
+                            tick_label=tick_labels,
+                            label='TM',
+                            color=(0.7, 1.0, 0.3),
+                            capsize=4,
+                            ecolor='#2b4162',
+                            yerr=np.sqrt(dist_disp[n])
+                        )
+                        ax.bar(
+                            np.arange(dist[n].shape[0]),
+                            true_dist[n],
+                            tick_label=tick_labels,
+                            color='#8F754F',
+                            alpha=0.6,
+                            label='True'
+                        )
+
+                        fig.legend(['Predicted', 'True'], loc=8)
+
+                        self.logger.log(
+                            {'density/letter_predictions': wandb.Image(fig)}, step=i
+                        )
+
+                        plt.close(fig)
+
+        # if self.logger is not None:
+        #     n_states = len(self.mpg.states)
+        #     tick_labels = self.mpg.alphabet.copy()
+        #     tick_labels.append('∅')
+        #
+        #     for n in range(n_states):
+        #         table = wandb.Table(
+        #             data=[[letter, p] for letter, p in zip(tick_labels, dist[n])],
+        #             columns=["letter", "prob"]
+        #         )
+        #         self.logger.log(
+        #             {f'dists/state_{n}': wandb.plot.bar(
+        #               table, "letter", "prob", title=f'state_{n}'
+        #             )},
+        #             step=i
+        #         )
+
+        if self.logger is not None and self.save_model:
+            name = self.logger.name
+
+            path = Path('logs')
+            if not path.exists():
+                path.mkdir()
+
+            np.save(f'logs/dist_{name}.npy', dist)
+
+            with open(f"logs/model_{name}.pkl", 'wb') as file:
+                pickle.dump((self.mpg, self.hmm), file)
+
+        if self.n_steps is not None:
+            self.run_n_step()
+
+    def run_n_step(self):
+        self.hmm.reset()
+        self.mpg.reset()
+
+        k = int(np.ceil(np.sqrt(self.n_steps)))
+        fig, axs = plt.subplots(k, k, figsize=(10, 10))
+        fig.tight_layout(pad=3.0)
+
+        self.hmm.activateDendrites(learn=False)
+
+        dkls = []
+        n_step_dists = []
+
+        active_cells = self.hmm.getPredictiveCells()
+
+        for step in range(self.n_steps):
+            predicted_dist = np.zeros(self.n_obs_states)
+            predicted_dist[
+                self.hmm.cellsToColumns(
+                    self.hmm.getPredictiveCells()
+                ).sparse
+            ] = 1
+
+            if step == 0:
+                labels = ['Predicted', 'True']
+                letter = self.mpg.next_state()
+
+                obs_state = [
+                    self.mpg.char_to_num[letter]
+                ]
+
+                self.active_columns.sparse = obs_state
+                self.hmm.activateCells(self.active_columns, learn=False)
+                self.hmm.activateDendrites(learn=False)
+
+                active_cells = self.hmm.getPredictiveCells()
+            else:
+                labels = [None, None]
+                self.active_columns = self.hmm.cellsToColumns(
+                    active_cells
+                )
+                self.hmm.activateCells(self.active_columns)
+                self.hmm.activateDendrites(learn=False)
+
+            true_dist = self.mpg.predict_letters(from_state=0, steps=step)
+
+            true_dist = np.append(
+                true_dist,
+                np.clip(1 - true_dist.sum(), 0, 1)
+            )
+
+            predicted_dist = np.append(
+                predicted_dist,
+                np.clip(1 - predicted_dist.sum(), 0, 1)
+            )
+
+            n_step_dists.append(predicted_dist)
+
+            kl_div = rel_entr(true_dist, predicted_dist).sum()
+            dkls.append(kl_div)
+
+            if self.logger is not None:
+                self.logger.log(
+                    {
+                        'main_metrics/n_step_dkl': kl_div,
+                        'prediction_step': step
+                    }
+                )
+
+            tick_labels = self.mpg.alphabet.copy()
+            tick_labels.append('∅')
+
+            ax = axs[step // k][step % k]
+            ax.grid()
+            ax.set_ylim(0, 1)
+            ax.bar(
+                np.arange(predicted_dist.shape[0]),
+                predicted_dist,
+                tick_label=tick_labels,
+                color=(0.7, 1.0, 0.3),
+                label=labels[0]
+            )
+
+            ax.bar(
+                np.arange(true_dist.shape[0]),
+                true_dist,
+                tick_label=tick_labels,
+                color=(0.8, 0.5, 0.5),
+                alpha=0.6,
+                label=labels[1]
+            )
+
+            ax.set_title(f'steps: {step + 1}; KL: {np.round(kl_div, 2)}')
+
+        fig.legend(loc=7)
+
+        if self.logger is not None:
+            dkls = np.array(dkls)
+            n_step_dists = np.vstack(n_step_dists)
+
+            name = self.logger.name
+
+            if self.save_model:
+                np.save(f'logs/n_step_dist_{name}.npy', n_step_dists)
+
+            self.logger.log({f'density/n_step_letter_predictions': wandb.Image(fig)})
+            self.logger.log(
+                {
+                    f'main_metrics/average_nstep_dkl': np.abs(dkls).mean(where=~np.isinf(dkls))
+                }
+            )
+
+
+class PinballTest:
+    def __init__(self, logger, conf):
+        self.seed = conf['run']['seed']
+
+        conf['hmm']['seed'] = self.seed
+        conf['env']['seed'] = self.seed
+        conf['env']['exe_path'] = os.environ.get('PINBALL_EXE', None)
+        conf['env']['config_path'] = os.environ.get('PINBALL_CONF', None)
+
+        self.env = Pinball(**conf['env'])
+
+        obs = self.env.obs()
+        self.obs_shape = (obs.shape[0], obs.shape[1])
+
+        sp_conf = conf.get('sp', None)
+        if sp_conf is not None:
+            sp_conf['seed'] = self.seed
+            self.encoder = HtmSpatialPooler(
+                self.obs_shape,
+                **sp_conf
+            )
+            self.obs_shape = self.encoder.getColumnDimensions()
+            self.sp_input = SDR(self.encoder.getInputDimensions())
+            self.sp_output = SDR(self.encoder.getColumnDimensions())
+
+            self.decoder = SPDecoder(self.encoder)
+        else:
+            self.encoder = None
+            self.sp_input = None
+            self.sp_output = None
+            self.decoder = None
+
+        self.n_obs_vars = self.obs_shape[0] * self.obs_shape[1]
+        self.n_obs_states = 1
+
+        conf['hmm']['columns'] = self.n_obs_vars
+        conf['hmm']['context_cells'] = conf['hmm']['columns'] * conf['hmm']['cells_per_column']
+
+        self.hmm = HybridNaiveBayesTM(**conf['hmm'])
+
+        self.action = conf['run']['action']
+        self.prediction_steps = conf['run']['prediction_steps']
+        self.n_episodes = conf['run']['n_episodes']
+        self.log_update_rate = conf['run']['update_rate']
+        self.max_steps = conf['run']['max_steps']
+        self.save_model = conf['run']['save_model']
+        self.log_fps = conf['run']['log_gif_fps']
+        self.mc_iterations = conf['run']['mc_iterations']
+
+        self.logger = logger
+
+        if self.logger is not None:
+            self.logger.log(
+                {
+                    'setting': wandb.Image(
+                        plt.imshow(self.env.obs())
+                    )
+                },
+                step=0
+            )
+
+    def run(self):
+        total_surprise = 0
+        total_surprise_decoder = 0
+
+        for i in range(self.n_episodes):
+            self.env.reset()
+            self.hmm.reset()
+
+            surprises = []
+            anomalies = []
+            surprises_decoder = []
+
+            steps = 0
+
+            prev_im = self.preprocess(self.env.obs())
+            prev_diff = np.zeros_like(prev_im)
+
+            if self.encoder is not None:
+                prev_latent = np.zeros(self.encoder.getColumnDimensions())
+            else:
+                prev_latent = None
+
+            if (self.logger is not None) and (i % self.log_update_rate == 0):
+                writer_raw = imageio.get_writer(
+                    f'/tmp/{self.logger.name}_raw_ep{i}.gif',
+                    mode='I',
+                    fps=self.log_fps
+                )
+                if self.encoder is not None:
+                    writer_hidden = imageio.get_writer(
+                        f'/tmp/{self.logger.name}_hidden_ep{i}.gif',
+                        mode='I',
+                        fps=self.log_fps
+                    )
+                else:
+                    writer_hidden = None
+            else:
+                writer_raw = None
+                writer_hidden = None
+
+            self.env.act(self.action)
+
+            while True:
+                raw_im = self.preprocess(self.env.obs())
+                thresh = raw_im.mean()
+                diff = np.abs(raw_im - prev_im) >= thresh
+                prev_im = raw_im.copy()
+
+                obs_state = np.flatnonzero(diff)
+
+                if self.encoder is not None:
+                    self.sp_input.sparse = obs_state
+                    self.encoder.compute(self.sp_input, True, self.sp_output)
+                    obs_state = self.sp_output.sparse
+
+                self.hmm.set_active_context_cells(self.hmm.get_active_cells())
+                self.hmm.activate_basal_dendrites(learn=True)
+                self.hmm.predict_cells()
+                self.hmm.predict_columns_density()
+
+                column_probs = self.hmm.column_probs
+
+                # set winner cells from previous step
+                self.hmm.set_active_context_cells(self.hmm.get_winner_cells())
+                self.hmm.set_active_columns(obs_state)
+                self.hmm.activate_cells(learn=True)
+
+                # metrics
+                # 0. anomaly
+                anomalies.append(self.hmm.anomaly[-1])
+
+                # 1. surprise
+                surprise = min(200.0, self.hmm.surprise)
+                surprises.append(surprise)
+                total_surprise += surprise
+
+                if self.decoder is not None:
+                    decoded_probs = self.decoder.decode(column_probs, update=True)
+                    active_columns = np.isin(
+                        np.arange(self.encoder.getNumInputs()), self.sp_input.sparse
+                    )
+                    surprise_decoder = - np.sum(np.log(decoded_probs[active_columns]))
+                    surprise_decoder += - np.sum(np.log(1 - decoded_probs[~active_columns]))
+
+                    surprises_decoder.append(surprise_decoder)
+                    total_surprise_decoder += surprise_decoder
+
+                # 2. image
+                if (writer_raw is not None) and (i % self.log_update_rate == 0):
+                    if self.decoder is not None:
+                        hidden_prediction = column_probs.reshape(self.obs_shape)
+                        decoded_probs = self.decoder.decode(column_probs, update=True)
+                        decoded_probs = decoded_probs.reshape(self.encoder.getInputDimensions())
+                    else:
+                        decoded_probs = column_probs.reshape(self.obs_shape)
+                        hidden_prediction = None
+
+                    raw_predictions = [(decoded_probs * 255).astype(np.uint8)]
+
+                    if hidden_prediction is not None:
+                        hidden_predictions = [(hidden_prediction * 255).astype(np.uint8)]
+                    else:
+                        hidden_predictions = None
+
+                    for j in range(self.prediction_steps - 1):
+                        self.hmm.predict_n_step_density(1, mc_iterations=self.mc_iterations)
+                        column_probs = self.hmm.column_probs
+
+                        if self.decoder is not None:
+                            hidden_prediction = column_probs.reshape(self.obs_shape)
+                            decoded_probs = self.decoder.decode(column_probs)
+                            decoded_probs = decoded_probs.reshape(self.encoder.getInputDimensions())
+                        else:
+                            decoded_probs = column_probs.reshape(self.obs_shape)
+                            hidden_prediction = None
+
+                        raw_predictions.append(
+                            (decoded_probs * 255).astype(np.uint8)
+                        )
+
+                        if hidden_predictions is not None:
+                            hidden_predictions.append(
+                                (hidden_prediction * 255).astype(np.uint8)
+                            )
+
+                    raw_im = [prev_diff.astype(np.uint8)*255]
+                    raw_im.extend(raw_predictions)
+                    raw_im = np.hstack(raw_im)
+                    writer_raw.append_data(raw_im)
+
+                    if hidden_predictions is not None:
+                        hid_im = [prev_latent.astype(np.uint8) * 255]
+                        hid_im.extend(hidden_predictions)
+                        hid_im = np.hstack(hid_im)
+                        writer_hidden.append_data(hid_im)
+
+                steps += 1
+                prev_diff = diff.copy()
+                prev_latent = self.sp_output.dense.copy()
+
+                if steps >= self.max_steps:
+                    if writer_raw is not None:
+                        writer_raw.close()
+
+                    if writer_hidden is not None:
+                        writer_hidden.close()
+
+                    break
+
+            if self.logger is not None:
+                self.logger.log(
+                    {
+                        'main_metrics/surprise': np.array(surprises[1:]).mean(),
+                        'main_metrics/anomaly': np.array(anomalies[1:]).mean(),
+                        'main_metrics/total_surprise': total_surprise,
+                        'main_metrics/steps': steps,
+                        'connections/basal_segments': self.hmm.basal_connections.numSegments(),
+                        'connections/inhib_segments': self.hmm.inhib_connections.numSegments(),
+                        'connections/apical_segments': self.hmm.apical_connections.numSegments()
+                    }, step=i
+                )
+
+                if self.decoder is not None:
+                    self.logger.log(
+                        {
+                            'main_metrics/surprise_decoder': np.array(surprises_decoder).mean(),
+                            'main_metrics/total_surprise_decoder': total_surprise_decoder,
+                        }, step=i
+                    )
+
+                if (self.log_update_rate is not None) and (i % self.log_update_rate == 0):
+                    self.logger.log(
+                        {
+                            'gifs/raw_prediction': wandb.Video(
+                                f'/tmp/{self.logger.name}_raw_ep{i}.gif'
+                            )
+                        },
+                        step=i
+                    )
+                    if writer_hidden is not None:
+                        self.logger.log(
+                            {
+                                'gifs/hidden_prediction': wandb.Video(
+                                    f'/tmp/{self.logger.name}_hidden_ep{i}.gif'
+                                )
+                            },
+                            step=i
+                        )
+
+        if self.logger is not None and self.save_model:
+            name = self.logger.name
+
+            path = Path('logs')
+            if not path.exists():
+                path.mkdir()
+
+            with open(f"logs/model_{name}.pkl", 'wb') as file:
+                pickle.dump(self.hmm, file)
+
+    def preprocess(self, image):
+        gray_im = image.sum(axis=-1)
+        gray_im /= gray_im.max()
+
+        return gray_im
+
+
+def main(config_path):
+    if len(sys.argv) > 1:
+        config_path = sys.argv[1]
+
+    config = dict()
+
+    with open(config_path, 'r') as file:
+        config['run'] = yaml.load(file, Loader=yaml.Loader)
+
+    with open(config['run']['hmm_conf'], 'r') as file:
+        config['hmm'] = yaml.load(file, Loader=yaml.Loader)
+
+    with open(config['run']['env_conf'], 'r') as file:
+        config['env'] = yaml.load(file, Loader=yaml.Loader)
+
+    sp_conf = config['run'].get('sp_conf', None)
+    if sp_conf is not None:
+        with open(sp_conf, 'r') as file:
+            config['sp'] = yaml.load(file, Loader=yaml.Loader)
+
+    for arg in sys.argv[2:]:
+        key, value = arg.split('=')
+
+        try:
+            value = ast.literal_eval(value)
+        except ValueError:
+            ...
+
+        key = key.lstrip('-')
+        if key.endswith('.'):
+            # a trick that allow distinguishing sweep params from config params
+            # by adding a suffix `.` to sweep param - now we should ignore it
+            key = key[:-1]
+        tokens = key.split('.')
+        c = config
+        for k in tokens[:-1]:
+            if not k:
+                # a trick that allow distinguishing sweep params from config params
+                # by inserting additional dots `.` to sweep param - we just ignore it
+                continue
+            if 0 in c:
+                k = int(k)
+            c = c[k]
+        c[tokens[-1]] = value
+
+    if config['run']['log']:
+        logger = wandb.init(
+            project=config['run']['project_name'], entity=os.environ.get('WANDB_ENTITY', None),
+            config=config
+        )
+    else:
+        logger = None
+
+    experiment = config['run']['experiment']
+
+    if experiment == 'mpg':
+        runner = MPGTest(logger, config)
+    elif experiment == 'pinball':
+        runner = PinballTest(logger, config)
+    else:
+        raise ValueError
+
+    runner.run()
+
+
+if __name__ == '__main__':
+    default_config = 'configs/runner/htm/mpg_single.yaml'
+    main(os.environ.get('RUN_CONF', default_config))
