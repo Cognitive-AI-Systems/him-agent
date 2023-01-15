@@ -25,6 +25,7 @@ import sys
 import ast
 import pickle
 import imageio
+from copy import copy
 
 
 class MPGTest:
@@ -857,6 +858,11 @@ class PinballTest:
             anomalies = []
             surprises_decoder = []
 
+            obs_probs_stack = []
+            hidden_probs_stack = []
+            n_step_surprise_obs = [list() for t in range(self.prediction_steps)]
+            n_step_surprise_hid = [list() for t in range(self.prediction_steps)]
+
             steps = 0
 
             prev_im = self.preprocess(self.env.obs())
@@ -923,17 +929,17 @@ class PinballTest:
 
                 if self.decoder is not None:
                     decoded_probs = self.decoder.decode(column_probs, update=True)
-                    active_columns = np.isin(
-                        np.arange(self.encoder.getNumInputs()), self.sp_input.sparse
-                    )
-                    surprise_decoder = - np.sum(np.log(decoded_probs[active_columns]))
-                    surprise_decoder += - np.sum(np.log(1 - decoded_probs[~active_columns]))
+
+                    surprise_decoder = self.get_surprise(decoded_probs, self.sp_input.sparse)
 
                     surprises_decoder.append(surprise_decoder)
                     total_surprise_decoder += surprise_decoder
 
                 # 2. image
                 if (writer_raw is not None) and (i % self.log_update_rate == 0):
+                    obs_probs = []
+                    hidden_probs = []
+
                     if self.decoder is not None:
                         hidden_prediction = column_probs.reshape(self.obs_shape)
                         decoded_probs = self.decoder.decode(column_probs, update=True)
@@ -949,6 +955,9 @@ class PinballTest:
                     else:
                         hidden_predictions = None
 
+                    obs_probs.append(decoded_probs.copy())
+                    hidden_probs.append(hidden_prediction.copy())
+
                     for j in range(self.prediction_steps - 1):
                         self.hmm.predict_n_step_density(1, mc_iterations=self.mc_iterations)
                         column_probs = self.hmm.column_probs
@@ -961,6 +970,9 @@ class PinballTest:
                             decoded_probs = column_probs.reshape(self.obs_shape)
                             hidden_prediction = None
 
+                        obs_probs.append(decoded_probs.copy())
+                        hidden_probs.append(hidden_prediction.copy())
+
                         raw_predictions.append(
                             (decoded_probs * 255).astype(np.uint8)
                         )
@@ -969,6 +981,23 @@ class PinballTest:
                             hidden_predictions.append(
                                 (hidden_prediction * 255).astype(np.uint8)
                             )
+
+                    obs_probs_stack.append(copy(obs_probs))
+                    hidden_probs_stack.append(copy(hidden_probs))
+
+                    # remove empty lists
+                    obs_probs_stack = [x for x in obs_probs_stack if len(x) > 0]
+                    hidden_probs_stack = [x for x in hidden_probs_stack if len(x) > 0]
+
+                    pred_horizon = [self.prediction_steps - len(x) for x in obs_probs_stack]
+                    current_predictions_obs = [x.pop(0) for x in obs_probs_stack]
+                    current_predictions_hid = [x.pop(0) for x in hidden_probs_stack]
+
+                    for p_obs, p_hid, s in zip(current_predictions_obs, current_predictions_hid, pred_horizon):
+                        surp_obs = self.get_surprise(p_obs.flatten(), self.sp_input.sparse)
+                        surp_hid = self.get_surprise(p_hid.flatten(), self.sp_output.sparse)
+                        n_step_surprise_obs[s].append(surp_obs)
+                        n_step_surprise_hid[s].append(surp_hid)
 
                     raw_im = [prev_diff.astype(np.uint8)*255]
                     raw_im.extend(raw_predictions)
@@ -998,7 +1027,7 @@ class PinballTest:
                 self.logger.log(
                     {
                         'main_metrics/surprise': np.array(surprises[1:]).mean(),
-                        'main_metrics/anomaly': np.array(anomalies[1:]).mean(),
+                        'spec_metrics/anomaly': np.array(anomalies[1:]).mean(),
                         'main_metrics/total_surprise': total_surprise,
                         'main_metrics/steps': steps,
                         'connections/basal_segments': self.hmm.basal_connections.numSegments(),
@@ -1016,6 +1045,23 @@ class PinballTest:
                     )
 
                 if (self.log_update_rate is not None) and (i % self.log_update_rate == 0):
+                    n_step_surprises_hid = {
+                        f'n_step_hidden/surprise_step_{s+1}': np.mean(x) for s, x in enumerate(n_step_surprise_hid)
+                    }
+                    n_step_surprises_obs = {
+                        f'n_step_raw/surprise_step_{s+1}': np.mean(x) for s, x in enumerate(n_step_surprise_obs)
+                    }
+
+                    self.logger.log(
+                        n_step_surprises_obs,
+                        step=i
+                    )
+
+                    self.logger.log(
+                        n_step_surprises_hid,
+                        step=i
+                    )
+
                     self.logger.log(
                         {
                             'gifs/raw_prediction': wandb.Video(
@@ -1049,6 +1095,23 @@ class PinballTest:
         gray_im /= gray_im.max()
 
         return gray_im
+
+    def get_surprise(self, probs, obs):
+        is_coincide = np.isin(
+            np.arange(len(probs)), obs
+        )
+        surprise = - np.sum(
+            np.log(
+                np.clip(probs[is_coincide], 1e-7, 1)
+            )
+        )
+        surprise += - np.sum(
+            np.log(
+                np.clip(1 - probs[~is_coincide], 1e-7, 1)
+            )
+        )
+
+        return surprise
 
 
 def main(config_path):
