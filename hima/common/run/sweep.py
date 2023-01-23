@@ -6,148 +6,121 @@
 import os
 from argparse import ArgumentParser
 from copy import deepcopy
+from functools import partial
 from multiprocessing import Process
 from pathlib import Path
 
 import wandb
 from matplotlib import pyplot as plt
 
-from hima.common.config import extracted, override_config, TKeyPathValue
+from hima.common.config import extracted
+from hima.common.new_config.base import read_config
 from hima.common.run.argparse import parse_arg_list
-from hima.common.run.entrypoint import (
-    TExperimentRunnerRegistry, resolve_experiment_runner, read_config
-)
+from hima.common.run.entrypoint import RunParams, run_single_run_experiment
 from hima.common.utils import isnone
 
 
-class Sweep:
+def run_sweep(
+    sweep_id: str, n_agents: int, sweep_run_params: RunParams, run_arg_parser: ArgumentParser
+) -> None:
     """
     Manages a whole wandb sweep run.
 
-    If provided with a sweep id, assumes that it is an id of an existing sweep.
+    If provided with a sweep id, assumes that it is an existing sweep id and tries to continue it.
     Otherwise, it registers a new sweep id.
 
     Prepares sweep execution by setting the needed env/execution params.
     Finally, spawns the specified number of agents (=processes) and waits for their completion.
     """
+    set_wandb_sweep_threading()
+    n_agents = isnone(n_agents, 1)
 
-    id: str
-    project: str
-    config: dict
-    n_agents: int
+    # read sweep config, extract command for parsing and wandb project for sweep initialization
+    sweep_config, run_command, wandb_project = extracted(
+        sweep_run_params.config, 'command', 'project'
+    )
 
-    experiment_runner_registry: TExperimentRunnerRegistry
+    # if ID is not provided, create/register a new sweep
+    if sweep_id is None:
+        sweep_id = wandb.sweep(sweep_config, project=wandb_project)
 
-    experiment_root: Path
+    # parse sweep run args, extract run config path, read run config
+    run_config_path = _extract_config_filepath(run_arg_parser, run_command)
+    run_config = read_config(run_config_path)
 
-    # sweep runs' shared config
-    shared_run_config: dict
-    shared_run_config_overrides: list[TKeyPathValue]
+    # construct run params shared between all agents (we will construct individual ones later)
+    run_params = RunParams(
+        config=run_config,
+        config_path=run_config_path,
+        config_overrides=sweep_run_params.config_overrides,
+        type_resolver=sweep_run_params.type_resolver,
+    )
 
-    def __init__(
-            self, sweep_id: str, config: dict, n_agents: int,
-            experiment_runner_registry: TExperimentRunnerRegistry,
-            experiment_root: Path,
-            shared_config_overrides: list[TKeyPathValue],
-            run_arg_parser: ArgumentParser
-    ):
-        config, run_command_args, wandb_project = extracted(config, 'command', 'project')
-        self.config = config
-        self.n_agents = isnone(n_agents, 1)
-        self.project = wandb_project
-        self.experiment_runner_registry = experiment_runner_registry
-
-        shared_config_filepath = self._extract_agents_shared_config_filepath(
-            parser=run_arg_parser, run_command_args=run_command_args,
-            experiment_root=experiment_root
+    agent_processes = [
+        Process(
+            target=wandb.agent,
+            kwargs={
+                'sweep_id': sweep_id,
+                'function': partial(_wandb_agent_entry_point, run_params=run_params),
+            }
         )
-        self.shared_run_config = read_config(shared_config_filepath)
-        self.shared_run_config_overrides = shared_config_overrides
+        for _ in range(n_agents)
+    ]
 
-        # on Linux machines there's some kind of problem with running sweeps in threads?
-        # see https://github.com/wandb/client/issues/1409#issuecomment-870174971
-        # and https://github.com/wandb/client/issues/3045#issuecomment-1010435868
-        os.environ['WANDB_START_METHOD'] = 'thread'
+    print(f'==> Sweep {sweep_id}')
+    # TODO: [on any error,] should we terminate the whole sweep or only a single agent?
+    for p in agent_processes:
+        p.start()
+    # then wait for their completion
+    for p in agent_processes:
+        p.join()
+    print(f'<== Sweep {sweep_id}')
 
-        if sweep_id is None:
-            self.id = wandb.sweep(self.config, project=wandb_project)
-        else:
-            self.id = sweep_id
 
-    def run(self):
-        """Spawn the specified number of processes for agents and wait for their completion."""
-        print(f'==> Sweep {self.id}')
-
-        # TODO: test error handling - we want to terminate [on any error]
-        #  a) the whole sweep
-        #  b) a single agent
-        agent_processes = []
-        for _ in range(self.n_agents):
-            p = Process(
-                target=wandb.agent,
-                kwargs={
-                    'sweep_id': self.id,
-                    'function': self._wandb_agent_entry_point
-                }
-            )
-            p.start()
-            agent_processes.append(p)
-
-        for p in agent_processes:
-            p.join()
-
-        print(f'<== Sweep {self.id}')
-
-    def _wandb_agent_entry_point(self) -> None:
-        """
-        This method is used by the spawned agents as a starting point for each single run job.
-        """
-
-        # noinspection PyBroadException
-        try:
-            self._run_provided_config()
-        except Exception as _:
-            import traceback
-            import sys
-            # we catch it only to print traces to the terminal as wandb doesn't do it in Agents!
-            print(traceback.print_exc(), file=sys.stderr)
-            # finish explicitly with error code (NB: I tend to think it's not necessary here)
-            wandb.finish(1)
-            # re-raise after printing so wandb catch it
-            raise
-
-    def _run_provided_config(self) -> None:
-        # BE CAREFUL: this method is expected to run in parallel — DO NOT mutate `self` here
-
+# noinspection PyBroadException
+def _wandb_agent_entry_point(run_params: RunParams) -> None:
+    """
+    This method is used by the spawned agents as a starting point for each single run job.
+    """
+    # BE CAREFUL: this method is expected to run in parallel
+    try:
         # we tell matplotlib to not touch GUI at all in each of the spawned sub-processes
         turn_off_gui_for_matplotlib()
 
-        # we know here that it's a sweep-induced run and can expect single sweep run config to be
-        # passed via wandb.config, hence we take it and apply all overrides;
-        # while concatenating overrides, the order DOES matter: run params, then args
+        # we know here that it's a sweep-induced run and can expect single sweep run config
+        # to be passed via wandb.config, hence we have to take it and apply all overrides;
         run = wandb.init()
-        sweep_overrides = parse_arg_list(run.config.items())
-        config_overrides = sweep_overrides + self.shared_run_config_overrides
+        single_run_overrides = parse_arg_list(run.config.items())
 
-        # it's important to take a COPY of the shared config to prevent mutating `self` state
-        config = deepcopy(self.shared_run_config)
-        override_config(config, config_overrides)
+        # passed `run_params` is shared between all agents, now construct a specific one for a run
+        run_params = RunParams(
+            config=deepcopy(run_params.config),
+            config_path=run_params.config_path,
+            # while concatenating overrides, the order DOES matter: single run, then whole sweep
+            config_overrides=single_run_overrides + run_params.config_overrides,
+            type_resolver=run_params.type_resolver,
+        )
 
-        # start a single run
-        runner = resolve_experiment_runner(config, self.experiment_runner_registry)
-        runner.run()
+        run_single_run_experiment(run_params)
+    except Exception as _:
+        import traceback
+        import sys
+        # we catch it only to print traces to the terminal as wandb doesn't do it in Agents!
+        print(traceback.print_exc(), file=sys.stderr)
+        # finish explicitly with error code (NB: I tend to think it's not necessary here)
+        wandb.finish(1)
+        # re-raise after printing so wandb catch it
+        raise
 
-    @staticmethod
-    def _extract_agents_shared_config_filepath(
-            parser: ArgumentParser, run_command_args: list[str], experiment_root: Path
-    ) -> Path:
-        # there are several ways to extract config filepath based on different conventions
-        # we could introduce strict positional convention or parse it with hands, but..
 
-        # here, we use the most simple, automated way by compatibility with an existing parser:
-        # we pass a pair "--config" and "<config_filepath>", which can be parsed by the parser
-        args, _ = parser.parse_known_args(run_command_args)
-        return experiment_root.joinpath(args.config_filepath)
+def _extract_config_filepath(parser: ArgumentParser, run_command: list[str]) -> Path:
+    # there are several ways to extract config filepath based on different conventions
+    # we could introduce strict positional convention or parse it with hands, but..
+
+    # here, we use the most simple, automated way by compatibility with an existing parser:
+    # we pass a pair "--config" and "<config_filepath>", which can be parsed by the parser
+    args, _ = parser.parse_known_args(run_command)
+    return args.config_filepath
 
 
 def turn_off_gui_for_matplotlib():
@@ -156,3 +129,10 @@ def turn_off_gui_for_matplotlib():
     For example, it is prohibited for sub-processes as you will encounter kernel core errors.
     """
     plt.switch_backend('Agg')
+
+
+def set_wandb_sweep_threading():
+    # on Linux machines there's some kind of problem with running sweeps in threads?
+    # see https://github.com/wandb/client/issues/1409#issuecomment-870174971
+    # and https://github.com/wandb/client/issues/3045#issuecomment-1010435868
+    os.environ['WANDB_START_METHOD'] = 'thread'
