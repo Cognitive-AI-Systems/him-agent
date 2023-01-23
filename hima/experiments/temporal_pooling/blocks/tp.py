@@ -3,7 +3,8 @@
 #
 #  Licensed under the AGPLv3 license. See LICENSE in the project root for license information.
 
-from hima.common.config import is_resolved_value, extracted
+from hima.common.config.values import is_resolved_value
+from hima.common.config.base import extracted
 from hima.common.sdr import SparseSdr
 from hima.experiments.temporal_pooling.blocks.graph import Block, Stream
 from hima.experiments.temporal_pooling.stp.temporal_pooler import TemporalPooler

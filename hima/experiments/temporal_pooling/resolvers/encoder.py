@@ -2,7 +2,7 @@
 #  All rights reserved.
 #
 #  Licensed under the AGPLv3 license. See LICENSE in the project root for license information.
-from hima.common.config import extracted_type, resolve_init_params
+from hima.common.config.values import resolve_init_params
 
 
 def resolve_encoder(

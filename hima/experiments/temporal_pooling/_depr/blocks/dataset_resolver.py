@@ -2,7 +2,7 @@
 #  All rights reserved.
 #
 #  Licensed under the AGPLv3 license. See LICENSE in the project root for license information.
-from hima.common.config import extracted_type, TConfig
+from hima.common.config.base import TConfig
 
 
 def resolve_data_generator(config: TConfig, **induction_registry):
