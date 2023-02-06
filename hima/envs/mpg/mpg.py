@@ -6,6 +6,11 @@
 import numpy as np
 import pygraphviz as pgv
 
+EPS = 1e-12
+UINT_DTYPE = "uint32"
+REAL_DTYPE = "float32"
+REAL64_DTYPE = "float64"
+
 
 class MarkovProcessGrammar:
     def __init__(
@@ -17,12 +22,12 @@ class MarkovProcessGrammar:
             autoreset=False,
             seed=None
     ):
-        transition_probs = np.array(transition_probs, dtype=np.float)
+        transition_probs = np.array(transition_probs, dtype=REAL64_DTYPE)
         norm = transition_probs.sum(axis=-1).reshape(-1, 1)
         norm_transition_probs = np.divide(
             transition_probs, norm,
             where=(norm != 0.0),
-            out=np.zeros_like(transition_probs, dtype=np.float)
+            out=np.zeros_like(transition_probs, dtype=REAL64_DTYPE)
         )
 
         self.terminal_states = np.flatnonzero(norm == 0)
@@ -109,7 +114,7 @@ class MultiMarkovProcessGrammar(MarkovProcessGrammar):
         self.initial_policy = initial_policy
         self.current_policy = initial_policy
 
-        transition_probs = np.array(policy_transition_probs, dtype=np.float)
+        transition_probs = np.array(policy_transition_probs, dtype=REAL64_DTYPE)
         norm = transition_probs.sum(axis=-1)[:, :, None]
         norm_transition_probs = np.divide(
             transition_probs, norm,
