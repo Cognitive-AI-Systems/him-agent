@@ -4,13 +4,12 @@
 #  Licensed under the AGPLv3 license. See LICENSE in the project root for license information.
 from __future__ import annotations
 
-import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING
 from warnings import warn
 
-from hima.common.lazy_imports import lazy_import
 from hima.common.config.base import TConfig
+from hima.common.lazy_imports import lazy_import
 from hima.common.run.wandb import get_logger
 
 wandb = lazy_import('wandb')

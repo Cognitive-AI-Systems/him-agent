@@ -8,8 +8,8 @@ from typing import Type, Any
 
 from hima.common.config.base import TConfig
 from hima.common.config.referencing import ConfigResolver, extracted_type_tag
-from hima.common.config.values import resolve_init_params
 from hima.common.config.types import TTypeResolver, TTypeOrFactory
+from hima.common.config.values import resolve_init_params, is_resolved_value
 
 
 class ObjectResolver:
@@ -34,16 +34,22 @@ class ObjectResolver:
             config_type: Type[dict | list] = dict,
             **substitution_registry
     ) -> Any:
-        # substitute inducible args using substitution registry
-        config = resolve_init_params(config, **substitution_registry)
+        if not is_resolved_value(config) or config is None:
+            return config
 
         if self.config_resolver is not None:
             # we expect that referencing is enabled, so we need to resolve the config
             config = self.config_resolver.resolve(config, config_type=config_type)
+
+        if config_type is dict:
+            # substitute inducible args using substitution registry
+            config = resolve_init_params(config, **substitution_registry)
 
         if object_type_or_factory is None:
             # have to resolve the type from the config as object type is not specified
             config, type_tag = extracted_type_tag(config)
             object_type_or_factory = self.type_resolver[type_tag]
 
+        if config_type is list:
+            return object_type_or_factory(*config)
         return object_type_or_factory(**config)
