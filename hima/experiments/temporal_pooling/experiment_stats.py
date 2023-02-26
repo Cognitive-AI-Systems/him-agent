@@ -8,7 +8,8 @@ from typing import Optional
 import numpy as np
 
 from hima.common.config.base import TConfig
-from hima.experiments.temporal_pooling.graph.graph import Block, Stream
+from hima.experiments.temporal_pooling.graph.block import Block
+from hima.experiments.temporal_pooling.graph.stream import Stream
 from hima.experiments.temporal_pooling.run_progress import RunProgress
 from hima.experiments.temporal_pooling.stats.config import StatsMetricsConfig
 from hima.experiments.temporal_pooling.stats.metrics import (
