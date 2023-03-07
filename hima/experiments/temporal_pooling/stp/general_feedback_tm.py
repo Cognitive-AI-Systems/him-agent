@@ -224,10 +224,16 @@ class GeneralFeedbackTM:
             predicted_cells = self.predictive_cells_apical
 
         self.predicted_cells.sparse = predicted_cells.astype(UINT_DTYPE)
-        self._on_cells_predicted()
+        # self._on_cells_predicted()
 
     def set_predicted_cells(self, cells_id):
+        cells_id = cells_id + self.local_range[0]
         self.predicted_cells.sparse = cells_id
+        self._on_cells_predicted()
+
+    def union_predicted_cells(self, cells_id):
+        cells_id = set(cells_id + self.local_range[0]) | set(self.predicted_cells.sparse)
+        self.predicted_cells.sparse = np.array(list(sorted(cells_id)))
         self._on_cells_predicted()
 
     def _on_cells_predicted(self):
