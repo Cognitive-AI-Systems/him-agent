@@ -5,13 +5,13 @@
 
 from hima.common.config.base import TConfig
 from hima.common.config.values import resolve_init_params
-from hima.experiments.temporal_pooling.blocks.custom_sp import CustomSpatialPoolerBlock
+from hima.experiments.temporal_pooling.blocks.sp import SpatialPoolerBlock
 from hima.experiments.temporal_pooling.graph.block import Block
 from hima.experiments.temporal_pooling.resolvers.graph import BlockResolver
 
 
 class CustomSpatialPoolerResolver(BlockResolver):
-    family = CustomSpatialPoolerBlock.family
+    family = SpatialPoolerBlock.family
 
     @staticmethod
     def resolve(
@@ -26,4 +26,4 @@ class CustomSpatialPoolerResolver(BlockResolver):
     @staticmethod
     def _resolve(sp_config: TConfig, block_id: int, block_name: str, **induction_registry) -> Block:
         sp_config = resolve_init_params(sp_config, **induction_registry)
-        return CustomSpatialPoolerBlock(id=block_id, name=block_name, **sp_config)
+        return SpatialPoolerBlock(id=block_id, name=block_name, **sp_config)
