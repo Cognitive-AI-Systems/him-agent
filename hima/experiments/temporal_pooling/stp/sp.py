@@ -37,10 +37,12 @@ class SpatialPooler:
     newborn_pruning_cycle: float
     newborn_pruning_stages: int
     newborn_pruning_stage: int
+    prune_grow_cycle: float
 
     # stats
     n_computes: int
-    cumulative_active_input_size: int
+    feedforward_trace: np.ndarray
+    output_trace: np.ndarray
 
     # vectorized fields
     potential_rf: np.ndarray
@@ -48,16 +50,16 @@ class SpatialPooler:
     weights: np.ndarray
     threshold = 0.3
     boosting_k: float
-    n_activations: np.ndarray
-    activation_traces: np.ndarray
+    output_trace: np.ndarray
 
     def __init__(
             self, feedforward_sds: Sds,
-            initial_rf_sparsity: float, max_rf_sparsity: float, max_rf_to_input_ratio: float,
+            initial_rf_to_input_ratio: float, max_rf_to_input_ratio: float, max_rf_sparsity: float,
             output_sds: Sds,
             min_overlap_for_activation: float,
             learning_rate: float, global_inhibition_strength: float,
             newborn_pruning_cycle: float, newborn_pruning_stages: int,
+            prune_grow_cycle: float,
             boosting_k: float, seed: int,
             adapt_to_ff_sparsity: bool = True,
     ):
@@ -67,9 +69,12 @@ class SpatialPooler:
 
         self.adapt_to_ff_sparsity = adapt_to_ff_sparsity
 
-        self.initial_rf_sparsity = initial_rf_sparsity
-        self.max_rf_sparsity = max_rf_sparsity
+        self.initial_rf_sparsity = min(
+            max_rf_sparsity,
+            initial_rf_to_input_ratio * self.feedforward_sds.sparsity
+        )
         self.max_rf_to_input_ratio = max_rf_to_input_ratio
+        self.max_rf_sparsity = max_rf_sparsity
 
         self.min_overlap_for_activation = min_overlap_for_activation
         self.learning_rate = learning_rate
@@ -78,44 +83,53 @@ class SpatialPooler:
 
         rf_size = int(self.initial_rf_sparsity * self.ff_size)
         self.potential_rf = sample_for_each_neuron(
-            rng=self.rng, n_neurons=self.output_sds.size,
+            rng=self.rng, n_neurons=self.output_size,
             set_size=self.ff_size, sample_size=rf_size
         )
         print(f'SP vec init shape: {self.potential_rf.shape}')
 
-        self.weights = self.rng.uniform(0, 1, size=self.potential_rf.shape)
+        # sample weights close to threshold for faster specialization
+        delta_w = 2 * self.learning_rate
+        self.weights = self.rng.uniform(
+            self.threshold - delta_w,
+            self.threshold + delta_w,
+            size=self.potential_rf.shape
+        )
         self.rf = self.weights >= self.threshold
 
         self.sparse_input = []
         self.dense_input = np.zeros(self.ff_size, dtype=int)
 
-        self.n_activations = np.full(self.output_sds.size, 1e-5)
+        self.feedforward_trace = np.full(self.ff_size, 1e-5)
+        self.output_trace = np.full(self.output_size, 1e-5)
         self.boosting_k = boosting_k
-        self.activation_traces = np.full(self.potential_rf.shape, 1e-5)
 
         self.newborn_pruning_cycle = newborn_pruning_cycle
         self.newborn_pruning_stages = newborn_pruning_stages
         self.newborn_pruning_stage = 0
+        self.prune_grow_cycle = prune_grow_cycle
         self.n_computes = 0
         self.no_feedback_count = 0
-        self.cumulative_active_input_size = 0
         self.run_time = 0
 
     def compute(self, input_sdr: SparseSdr, learn: bool = False) -> SparseSdr:
         """Compute the output SDR."""
         # TODO: rename to feedforward
-        output_sdr, run_time = self._compute_for_newborn(input_sdr, learn)
+        output_sdr, run_time = self._compute(input_sdr, learn)
         self.run_time += run_time
         return output_sdr
 
     @timed
-    def _compute_for_newborn(self, input_sdr: SparseSdr, learn: bool) -> SparseSdr:
+    def _compute(self, input_sdr: SparseSdr, learn: bool) -> SparseSdr:
         self.n_computes += 1
         self.no_feedback_count += 1
-        if self.n_computes % int(self.newborn_pruning_cycle * self.output_sds.size) == 0:
-            self.shrink_receptive_field()
+        self.feedforward_trace[input_sdr] += 1
 
-        self.cumulative_active_input_size += len(input_sdr)
+        if self.n_computes % int(self.newborn_pruning_cycle * self.output_size) == 0:
+            self.shrink_receptive_field()
+        if self.n_computes % int(self.prune_grow_cycle * self.output_size) == 0:
+            self.prune_grow_synapses()
+
         self.update_input(input_sdr)
 
         match_mask, active_match_mask = self.match_input(self.dense_input)
@@ -124,7 +138,7 @@ class SpatialPooler:
         if self.is_boosting_on:
             # boosting
             boosting_alpha = boosting(
-                relative_rate=self.activation_relative_rates,
+                relative_rate=self.output_relative_rate,
                 k=self.boosting_k
             )
             overlaps = overlaps * boosting_alpha
@@ -135,8 +149,7 @@ class SpatialPooler:
         )
 
         # update winners activation stats
-        self.n_activations[winners] += 1
-        self.activation_traces[winners] += match_mask[winners]
+        self.output_trace[winners] += 1
 
         if learn:
             self.learn(winners, match_mask[winners])
@@ -173,29 +186,59 @@ class SpatialPooler:
             return
 
         # probabilities to keep connection
-        keep_prob = np.power(self.activation_traces, 2.0)
+        keep_prob = np.power(self.weights, 2.0) + 0.01
         keep_prob /= keep_prob.sum(axis=1, keepdims=True)
 
         # sample what connections to keep for each neuron independently
-        new_rf_size = int(new_sparsity * self.ff_size)
+        new_rf_size = round(new_sparsity * self.ff_size)
         keep_connections_i = sample_for_each_neuron(
-            rng=self.rng, n_neurons=self.output_sds.size,
+            rng=self.rng, n_neurons=self.output_size,
             set_size=self.rf_size, sample_size=new_rf_size, probs_2d=keep_prob
         )
 
         self.potential_rf = gather_rows(self.potential_rf, keep_connections_i)
         self.weights = gather_rows(self.weights, keep_connections_i)
-        self.activation_traces = gather_rows(self.activation_traces, keep_connections_i)
         self.rf = self.weights >= self.threshold
         print(f'Prune newborns: {self._state_str()}')
 
         if self.newborn_pruning_stage == self.newborn_pruning_stages:
             self.on_end_pruning_newborns()
 
+    def prune_grow_synapses(self):
+        # prune-grow operation is just a resample: new synapses instead of the inactive synapses
+        # new synapses are distributed according to the feedforward distribution
+        inactive_synapses_mask = self.weights < self.threshold
+        synapse_sample_prob = self.feedforward_rate
+        synapse_sample_prob /= synapse_sample_prob.sum()
+
+        for neuron in range(self.output_size):
+            inactive_mask = inactive_synapses_mask[neuron]
+            if self.output_relative_rate[neuron] < .1:
+                # for underperformed neurons resample all synapses
+                inactive_mask[:] = True
+
+            self.potential_rf[neuron, inactive_mask] = self.rng.choice(
+                self.ff_size, size=inactive_mask.sum(), replace=False,
+                p=synapse_sample_prob
+            )
+            delta_w = self.threshold + 2 * self.learning_rate
+            self.weights[neuron, inactive_mask] = np.clip(
+                self.weights[neuron, inactive_mask],
+                self.threshold - delta_w,
+                self.threshold + delta_w
+            )
+
+        # sort it
+        sorted_i = np.argsort(self.potential_rf, axis=1)
+        self.potential_rf = gather_rows(self.potential_rf, sorted_i)
+        self.weights = gather_rows(self.weights, sorted_i)
+        self.rf = self.weights >= self.threshold
+
     def on_end_pruning_newborns(self):
         self.boosting_k = 0.
         self.learning_rate /= 2
         self.global_inhibition_strength /= 2
+        self.newborn_pruning_cycle *= 10
         print(f'Boosting off: {self._state_str()}')
 
     def update_input(self, sdr: SparseSdr):
@@ -234,7 +277,7 @@ class SpatialPooler:
 
     @property
     def ff_avg_active_size(self):
-        return self.cumulative_active_input_size // self.n_computes
+        return self.feedforward_trace.sum() // self.n_computes
 
     @property
     def ff_avg_sparsity(self):
@@ -249,6 +292,10 @@ class SpatialPooler:
         return self.rf_size / self.ff_size
 
     @property
+    def output_size(self):
+        return self.output_sds.size
+
+    @property
     def is_boosting_on(self):
         return not np.isclose(self.boosting_k, 0)
 
@@ -256,13 +303,21 @@ class SpatialPooler:
         return f'{self.rf_sparsity:.4f} | {self.rf_size} | {self.learning_rate:.4f}'
 
     @property
-    def activation_rates(self):
-        return self.n_activations / self.n_computes
+    def feedforward_rate(self):
+        return self.feedforward_trace / self.n_computes
 
     @property
-    def activation_relative_rates(self):
-        target_rate = self.output_sds.sparsity
-        return self.activation_rates / target_rate
+    def output_rate(self):
+        return self.output_trace / self.n_computes
 
-    def activation_entropy(self):
-        return entropy(self.activation_traces, sds=self.output_sds)
+    @property
+    def output_relative_rate(self):
+        target_rate = self.output_sds.sparsity
+        return self.output_rate / target_rate
+
+    @property
+    def rf_match_trace(self):
+        return self.feedforward_trace[self.potential_rf]
+
+    def output_entropy(self):
+        return entropy(self.rf_match_trace, sds=self.output_sds)
