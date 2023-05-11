@@ -883,10 +883,12 @@ class PinballTest:
 
             self.hmm.reset()
 
+            self.env.step()
             prev_im = self.preprocess(self.env.obs())
             prev_diff = np.zeros_like(prev_im)
 
             while True:
+                self.env.step()
                 raw_im = self.preprocess(self.env.obs())
                 thresh = raw_im.mean()
                 diff = np.abs(raw_im - prev_im) >= thresh
@@ -906,17 +908,20 @@ class PinballTest:
                     # choose between non-idle actions
                     init_i = self._rng.integers(0, len(self.actions)-1, 1)
                     self.action = init_i[0]
+                    self.env.act(self.actions[self.action])
                 else:
                     # choose idle action
                     self.action = len(self.actions) - 1
 
-                if (self.action is not None) and self.is_action_observable:
-                    action_code = self.action_encoder.encode(self.action)
-                    action_probs = np.zeros(len(self.actions))
-                    action_probs[self.action] = 1
+                if self.is_action_observable:
+                    action = self.action
                 else:
-                    action_code = None
-                    action_probs = None
+                    action = len(self.actions) - 1
+
+                action_code = self.action_encoder.encode(action)
+
+                action_probs = np.zeros(len(self.actions))
+                action_probs[action] = 1
 
                 self.hmm.observe(
                     obs_state,
@@ -924,10 +929,6 @@ class PinballTest:
                     external_active_cells=action_code,
                     external_messages=action_probs
                 )
-
-                # if not idle action
-                if self.action < (len(self.actions) - 1):
-                    self.env.act(self.actions[self.action])
 
                 if steps > 0:
                     # metrics
