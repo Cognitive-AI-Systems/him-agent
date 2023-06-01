@@ -1,44 +1,23 @@
-#  Copyright (c) 2022 CogAI Lab.
+#  Copyright (c) 2023 CogAI Lab.
 #  All rights reserved.
 #
 #  Licensed under the AGPLv3 license. See LICENSE in the project root for license information.
 from hima.modules.htm.connections import Connections
+from hima.modules.belief.utils import softmax, normalize
+from hima.modules.belief.utils import EPS, INT_TYPE, UINT_DTYPE, REAL_DTYPE, REAL64_DTYPE
+from hima.modules.htm.spatial_pooler import SPEnsemble
+
 from htm.bindings.sdr import SDR
 from htm.bindings.math import Random
 
 import numpy as np
-import pygraphviz as pgv
 import warnings
-import seaborn as sns
-import matplotlib.pyplot as plt
-import colormap
-
-EPS = 1e-24
-INT_TYPE = "int64"
-UINT_DTYPE = "uint32"
-REAL_DTYPE = "float32"
-REAL64_DTYPE = "float64"
-_TIE_BREAKER_FACTOR = 1e-24
 
 
-def softmax(x, beta=1.0):
-    e_x = np.exp(beta * (x - x.mean()))
-    return e_x / e_x.sum()
-
-
-def normalize(x, default_values=None):
-    norm = x.sum(axis=-1)
-    mask = norm == 0
-
-    if default_values is None:
-        default_values = np.ones_like(x)
-
-    x[mask] = default_values[mask]
-    norm[mask] = x[mask].sum(axis=-1)
-    return x / norm.reshape((-1, 1))
-
-
-class DCHMM:
+class Layer:
+    """
+        This class represents a layer of the neocortex.
+    """
     def __init__(
             self,
             n_obs_vars: int,
@@ -46,6 +25,9 @@ class DCHMM:
             cells_per_column: int,
             n_vars_per_factor: int,
             factors_per_var: int,
+            spatial_pooler: SPEnsemble = None,
+            n_context_vars: int = 0,
+            n_context_states: int = 0,
             n_external_vars: int = 0,
             n_external_states: int = 0,
             external_vars_boost: float = 0,
@@ -77,15 +59,27 @@ class DCHMM:
         self.n_obs_states = n_obs_states
         self.n_external_vars = n_external_vars
         self.n_external_states = n_external_states
+        self.n_context_vars = n_context_vars
+        self.n_context_states = n_context_states
         self.external_vars_boost = external_vars_boost
         self.unused_vars_boost = unused_vars_boost
 
+        self.cells_per_column = cells_per_column
         self.n_hidden_states = cells_per_column * n_obs_states
-        self.total_cells = self.n_hidden_vars * self.n_hidden_states
+
+        self.internal_cells = self.n_hidden_vars * self.n_hidden_states
         self.external_input_size = self.n_external_vars * self.n_external_states
+        self.context_input_size = self.n_context_vars * self.n_context_states
+        self.total_cells = (
+                self.internal_cells +
+                self.external_input_size +
+                self.context_input_size
+        )
 
         self.input_sdr_size = n_obs_vars * n_obs_states
-        self.cells_per_column = cells_per_column
+        self.spatial_pooler = spatial_pooler
+        self.sp_input = SDR(self.input_sdr_size)
+        self.sp_output = SDR(self.spatial_pooler.getNumColumns())
 
         self.total_segments = max_segments
         self.max_segments_per_cell = max_segments_per_cell
@@ -109,15 +103,14 @@ class DCHMM:
         # low probability clipping
         self.cell_activation_threshold = cell_activation_threshold
 
-        self.active_cells = SDR(self.total_cells + self.external_input_size)
+        self.active_cells = SDR(self.internal_cells)
         self.active_cells.sparse = np.arange(self.n_hidden_vars) * self.n_hidden_states
 
         self.external_active_cells = SDR(self.external_input_size)
-
-        self.predicted_cells = SDR(self.total_cells)
+        self.context_active_cells = SDR(self.context_input_size)
 
         self.forward_messages = np.zeros(
-            self.total_cells,
+            self.internal_cells,
             dtype=REAL64_DTYPE
         )
         self.forward_messages[self.active_cells.sparse] = 1
@@ -125,9 +118,10 @@ class DCHMM:
         self.next_forward_messages = None
         self.prediction = None
         self.external_messages = np.zeros(self.external_input_size)
+        self.context_messages = np.zeros(self.context_input_size)
 
         self.connections = Connections(
-            numCells=self.total_cells + self.external_input_size,
+            numCells=self.total_cells,
             connectedThreshold=0.5
         )
 
@@ -159,7 +153,7 @@ class DCHMM:
 
         # treat factors as segments
         self.factor_connections = Connections(
-            numCells=self.n_hidden_vars + self.n_external_vars,
+            numCells=self.total_cells,
             connectedThreshold=0.5
         )
 
@@ -174,7 +168,7 @@ class DCHMM:
         )
 
         self.var_score = np.ones(
-            self.n_hidden_vars + self.n_external_vars,
+            self.n_hidden_vars + self.n_context_vars + self.n_external_vars,
             dtype=REAL64_DTYPE
         )
 
@@ -182,7 +176,7 @@ class DCHMM:
         self.active_cells.sparse = np.arange(self.n_hidden_vars) * self.n_hidden_states
 
         self.forward_messages = np.zeros(
-            self.total_cells,
+            self.internal_cells,
             dtype=REAL64_DTYPE
         )
 
@@ -190,18 +184,16 @@ class DCHMM:
         self.next_forward_messages = None
         self.prediction = None
 
-    def predict_cells(self):
+    def propagate_belief(self, messages):
         # filter dendrites that have low activation likelihood
-        active_cells = SDR(self.total_cells + self.external_input_size)
-        forward_messages = np.concatenate(
-            [
-                self.forward_messages,
-                self.external_messages
-            ]
+        active_cells = SDR(
+            self.internal_cells +
+            self.context_input_size +
+            self.external_input_size
         )
 
         active_cells.sparse = np.flatnonzero(
-            forward_messages >= self.cell_activation_threshold
+            messages >= self.cell_activation_threshold
         )
 
         num_connected_segment = self.connections.computeActivity(
@@ -213,10 +205,9 @@ class DCHMM:
             num_connected_segment >= self.segment_activation_threshold
         )
         cells_for_active_segments = self.connections.mapSegmentsToCells(active_segments)
-        self.predicted_cells.sparse = np.unique(cells_for_active_segments)
 
-        log_prediction = np.full(
-            self.total_cells,
+        log_next_messages = np.full(
+            self.internal_cells,
             fill_value=-np.inf,
             dtype=REAL_DTYPE
         )
@@ -226,14 +217,14 @@ class DCHMM:
             factors_for_active_segments = self.factor_for_segment[active_segments]
             log_factor_value = self.log_factor_values_per_segment[active_segments]
 
-            likelihood = forward_messages[self.receptive_fields[active_segments]]
+            likelihood = messages[self.receptive_fields[active_segments]]
             log_likelihood = np.sum(np.log(likelihood), axis=-1)
 
             log_excitation_per_segment = log_likelihood + log_factor_value
 
             # uniquely encode pairs (factor, cell) for each segment
             cell_factor_id_per_segment = (
-                    factors_for_active_segments * self.total_cells
+                    factors_for_active_segments * self.internal_cells
                     + cells_for_active_segments
             )
 
@@ -263,34 +254,32 @@ class DCHMM:
                 log_excitation_per_factor, indices=reduce_inxs
             )
 
-            log_prediction[cells_with_factors] = log_prediction_for_cells_with_factors
+            log_next_messages[cells_with_factors] = log_prediction_for_cells_with_factors
 
-        log_prediction = log_prediction.reshape((self.n_hidden_vars, self.n_hidden_states))
+        log_next_messages = log_next_messages.reshape((self.n_hidden_vars, self.n_hidden_states))
 
         # shift log value for stability
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', category=RuntimeWarning)
 
-            means = log_prediction.mean(
+            means = log_next_messages.mean(
                 axis=-1,
-                where=~np.isinf(log_prediction)
+                where=~np.isinf(log_next_messages)
             ).reshape((-1, 1))
 
         means[np.isnan(means)] = 0
 
-        log_prediction -= means
+        log_next_messages -= means
 
-        log_prediction = self.prediction_inverse_temp * log_prediction
+        log_next_messages = self.prediction_inverse_temp * log_next_messages
 
-        prediction = normalize(np.exp(log_prediction))
+        next_messages = normalize(np.exp(log_next_messages))
 
-        prediction = prediction.flatten()
+        next_messages = next_messages.flatten()
 
-        assert ~np.any(np.isnan(prediction))
+        assert ~np.any(np.isnan(next_messages))
 
-        self.next_forward_messages = prediction
-
-        self.prediction = prediction.copy()
+        self.next_forward_messages = next_messages
 
     def predict_columns(self):
         assert self.prediction is not None
@@ -307,18 +296,9 @@ class DCHMM:
     ):
         assert self.next_forward_messages is not None
 
-        if external_messages is not None:
-            self.external_messages = external_messages
-        elif self.external_input_size != 0:
-            self.external_messages = normalize(
-                np.zeros(self.external_input_size).reshape((self.n_external_vars, -1))
-            ).flatten()
-
-        if external_active_cells is not None:
-            self.external_active_cells.sparse = external_active_cells
-        else:
-            # TODO sample external cells from messages
-            self.external_active_cells.sparse = []
+        if self.spatial_pooler is not None:
+            self.spatial_pooler.compute(self.sp_input, learn, self.sp_output)
+            observation = self.sp_output.sparse
 
         cells = self._get_cells_for_observation(observation)
         obs_factor = np.zeros_like(self.forward_messages)
@@ -338,49 +318,82 @@ class DCHMM:
         )
 
         if learn and (len(self.active_cells.sparse) > 0):
-            (
-                segments_to_reinforce,
-                segments_to_punish,
-                cells_to_grow_new_segments
-            ) = self._calculate_learning_segments(
-                self.active_cells.sparse,
-                next_active_cells
+            # learn context segments
+            self._learn(
+                np.concatenate(
+                    [
+                        self.internal_cells + self.context_active_cells.sparse,
+                        (
+                                self.internal_cells +
+                                self.context_input_size +
+                                self.external_active_cells.sparse
+                         )
+                    ]
+                ),
+                next_active_cells,
+                prune_segments=(self.timestep % self.developmental_period) == 0
             )
 
-            new_segments = self._grow_new_segments(
-                cells_to_grow_new_segments,
+            # learn internal segments
+            self._learn(
+                self.active_cells.sparse,
                 self.active_cells.sparse
             )
 
-            self.segments_in_use = np.append(
-                self.segments_in_use,
-                new_segments[np.isin(new_segments, self.segments_in_use, invert=True)]
-            )
+        self.active_cells.sparse = next_active_cells
 
-            self._update_factors(
-                np.concatenate(
-                    [
-                        segments_to_reinforce,
-                        new_segments
-                    ]
-                ),
-                segments_to_punish,
-                prune=(self.timestep % self.developmental_period) == 0
-            )
+        # update external cells
+        if external_messages is not None:
+            self.external_messages = external_messages
+        elif self.external_input_size != 0:
+            self.external_messages = normalize(
+                np.zeros(self.external_input_size).reshape((self.n_external_vars, -1))
+            ).flatten()
 
-        self.active_cells.sparse = np.concatenate(
-            [
-                next_active_cells,
-                self.total_cells + self.external_active_cells.sparse
-            ]
-        )
+        if external_active_cells is not None:
+            self.external_active_cells.sparse = external_active_cells
+        else:
+            # TODO sample external cells from messages
+            self.external_active_cells.sparse = []
 
+        # finish timestep
         self.forward_messages = self.next_forward_messages
         self.timestep += 1
 
+    def _learn(self, active_cells, next_active_cells, prune_segments=False):
+        (
+            segments_to_reinforce,
+            segments_to_punish,
+            cells_to_grow_new_segments
+        ) = self._calculate_learning_segments(
+            active_cells,
+            next_active_cells
+        )
+
+        new_segments = self._grow_new_segments(
+            cells_to_grow_new_segments,
+            active_cells
+        )
+
+        self.segments_in_use = np.append(
+            self.segments_in_use,
+            new_segments[np.isin(new_segments, self.segments_in_use, invert=True)]
+        )
+
+        self._update_factors(
+            np.concatenate(
+                [
+                    segments_to_reinforce,
+                    new_segments
+                ]
+            ),
+            segments_to_punish,
+            prune=prune_segments
+        )
+
     def _calculate_learning_segments(self, prev_active_cells, next_active_cells):
         # determine which segments are learning and growing
-        active_cells = SDR(self.total_cells)
+        active_cells = SDR(self.internal_cells)
         active_cells.sparse = prev_active_cells
 
         num_connected = self.connections.computeActivity(
@@ -397,7 +410,7 @@ class DCHMM:
         segments_to_punish = active_segments[~mask]
 
         cells_to_grow_new_segments = next_active_cells[
-            ~np.isin(next_active_cells, cells_for_active_segments)
+            np.isin(next_active_cells, cells_for_active_segments, invert=True)
         ]
 
         return (
@@ -500,7 +513,7 @@ class DCHMM:
                 ((variables[~local_vars_mask] - self.n_hidden_vars) *
                  self.n_external_states).reshape((-1, 1)) +
                 np.arange(self.n_external_states, dtype=UINT_DTYPE)
-        ).flatten() + self.total_cells
+        ).flatten() + self.internal_cells
 
         return np.concatenate([cells_in_local_vars, cells_in_ext_vars])
 
@@ -713,45 +726,3 @@ class DCHMM:
             new_segments.append(new_segment)
 
         return np.array(new_segments, dtype=UINT_DTYPE)
-
-    def draw_factor_graph(self, path):
-        # count segments per factor
-        factors_in_use, n_segments = np.unique(
-            self.factor_for_segment[self.segments_in_use],
-            return_counts=True
-        )
-        cmap = colormap.Colormap().get_cmap_heat()
-        factor_score = n_segments / n_segments.max()
-
-        g = pgv.AGraph(strict=False, directed=False)
-        for fid, score in zip(factors_in_use, factor_score):
-            var_next = self.factor_connections.cellForSegment(fid)
-            g.add_node(
-                f'f{fid}',
-                shape='box',
-                style='filled',
-                fillcolor=colormap.rgb2hex(
-                    *(cmap(int(255*score))[:-1]),
-                    normalised=True
-                )
-            )
-            g.add_edge(f'h{var_next}(t+1)', f'f{fid}')
-            for var_prev in self.factor_vars[fid]:
-                if var_prev < self.n_hidden_vars:
-                    g.add_edge(f'f{fid}', f'h{var_prev}(t)',)
-                else:
-                    g.add_edge(f'f{fid}', f'e{var_prev}(t)', )
-        g.layout(prog='dot')
-        g.draw(path)
-
-    def draw_messages(self):
-        fig, ax = plt.subplots(2, 1)
-        sns.heatmap(
-            self.forward_messages.reshape((self.n_hidden_vars, -1)),
-            ax=ax[0]
-        )
-        sns.heatmap(
-            self.next_forward_messages.reshape((self.n_hidden_vars, -1)),
-            ax=ax[1]
-        )
-        plt.show()

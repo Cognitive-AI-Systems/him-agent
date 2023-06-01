@@ -1,0 +1,29 @@
+#  Copyright (c) 2023 CogAI Lab.
+#  All rights reserved.
+#
+#  Licensed under the AGPLv3 license. See LICENSE in the project root for license information.
+import numpy as np
+
+EPS = 1e-24
+INT_TYPE = "int64"
+UINT_DTYPE = "uint32"
+REAL_DTYPE = "float32"
+REAL64_DTYPE = "float64"
+_TIE_BREAKER_FACTOR = 1e-24
+
+
+def softmax(x, beta=1.0):
+    e_x = np.exp(beta * (x - x.mean()))
+    return e_x / e_x.sum()
+
+
+def normalize(x, default_values=None):
+    norm = x.sum(axis=-1)
+    mask = norm == 0
+
+    if default_values is None:
+        default_values = np.ones_like(x)
+
+    x[mask] = default_values[mask]
+    norm[mask] = x[mask].sum(axis=-1)
+    return x / norm.reshape((-1, 1))

@@ -1,9 +1,10 @@
-#  Copyright (c) 2022 CogAI Lab.
+#  Copyright (c) 2023 CogAI Lab.
 #  All rights reserved.
 #
 #  Licensed under the AGPLv3 license. See LICENSE in the project root for license information.
+
 from unittest import TestCase
-from hima.modules.htm.dchmm import DCHMM
+from hima.modules.belief.dchmm import DCHMM
 import yaml
 import numpy as np
 
