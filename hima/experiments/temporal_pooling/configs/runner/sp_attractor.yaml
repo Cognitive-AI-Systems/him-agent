@@ -20,4 +20,6 @@ som_size: 100
 encoder_conf: 'configs/sp/encoder.yaml'
 attractor_conf: 'configs/sp/attractor.yaml'
 
+experiment: mnist
+
 seed: null
