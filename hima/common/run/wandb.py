@@ -50,7 +50,7 @@ class DryWandbLogger:
 
 
 def get_logger(
-        config: TConfig, log: bool | str | None, project: str = None, **wandb_init
+        *, config: TConfig, log: bool | str | None, project: str = None, **wandb_init
 ) -> Run | None:
     if log is None or not log:
         return None
@@ -64,7 +64,7 @@ def get_logger(
 
     # we have to pass the config with update instead of init because for sweep runs
     # it is already initialized with the sweep run config
-    logger.config.update(config)
+    logger.config.update(config, allow_val_change=True)
     return logger
 
 
