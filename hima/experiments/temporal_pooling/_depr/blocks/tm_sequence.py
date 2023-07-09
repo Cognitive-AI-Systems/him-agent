@@ -6,7 +6,8 @@ from typing import Any
 
 import numpy as np
 
-from hima.common.config import resolve_init_params, resolve_absolute_quantity, extracted
+from hima.common.config.values import resolve_init_params
+from hima.common.config.base import resolve_absolute_quantity, extracted
 from hima.common.sdr import SparseSdr
 from hima.common.sds import Sds
 from hima.common.utils import safe_divide
@@ -160,7 +161,7 @@ def resolve_tm(tm_config, ff_sds: Sds, seed: int):
     )
     tm_config, ff_sds = extracted(tm_config, 'ff_sds')
     # if FF SDS was defined in config, it isn't an Sds object
-    ff_sds = Sds.as_sds(ff_sds)
+    ff_sds = Sds.make(ff_sds)
 
     # resolve connections absolute params (shared for both BC and FB)
     tm_config |= resolve_tm_connections_region(tm_config, ff_sds)
@@ -178,7 +179,7 @@ def resolve_tm_apical_feedback(fb_sds: Sds, tm_block: SequenceApicalTemporalMemo
     )
     tm_config, fb_sds = extracted(tm_config, 'fb_sds')
     # if FB SDS was defined in config, it's not an Sds object
-    fb_sds = Sds.as_sds(fb_sds)
+    fb_sds = Sds.make(fb_sds)
 
     tm_block.configure_apical_feedback(fb_sds=fb_sds, resolved_tm_config=tm_config)
 

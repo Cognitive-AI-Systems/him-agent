@@ -7,7 +7,12 @@ from __future__ import annotations
 from ast import literal_eval
 from typing import Any
 
-from hima.common.config import TKeyPathValue
+from hima.common.config.base import TKeyPathValue
+
+
+def parse_arg_list(args: list[str]) -> list[TKeyPathValue]:
+    """Parse a list of command line arguments to the list of key-value pairs."""
+    return list(map(parse_arg, args))
 
 
 def parse_arg(arg: str | tuple[str, Any]) -> TKeyPathValue:
@@ -25,7 +30,7 @@ def parse_arg(arg: str | tuple[str, Any]) -> TKeyPathValue:
         value = parse_str(value)
     else:
         # tuple ("key", value) from wandb config of the sweep single run
-        # we assume that the value is already passed correctly parsed
+        # we assume that the passed value is already correctly parsed
         key_path, value = arg
 
     # parse key tokens as they can represent array indices
@@ -56,9 +61,10 @@ def parse_str(s: str) -> Any:
     for caster in (boolify, int, float, literal_eval):
         try:
             return caster(s)
-        except ValueError:
+        except (ValueError, SyntaxError):
             pass
     return s
+
 
 # [1]: Using sweeps we have a problem with config logging. All parameters provided to
 # a run from the sweep via run args are logged to wandb automatically. At the same time,

@@ -7,14 +7,15 @@ from typing import Optional
 
 import numpy as np
 
-from hima.common.config import TConfig
-from hima.experiments.temporal_pooling.blocks.graph import Block, Stream
+from hima.common.config.base import TConfig
+from hima.experiments.temporal_pooling.graph.block import Block
+from hima.experiments.temporal_pooling.graph.stream import Stream
 from hima.experiments.temporal_pooling.run_progress import RunProgress
-from hima.experiments.temporal_pooling.stats.config import StatsMetricsConfig
-from hima.experiments.temporal_pooling.stats.metrics import (
+from hima.experiments.temporal_pooling._depr.stats.config import StatsMetricsConfig
+from hima.experiments.temporal_pooling._depr.stats.metrics import (
     multiplicative_loss
 )
-from hima.experiments.temporal_pooling.stats.stream_tracker import StreamTracker
+from hima.experiments.temporal_pooling._depr.stats.stream_tracker import StreamTracker
 
 
 class ExperimentStats:
@@ -191,7 +192,7 @@ def parse_stream_name(stream_name: str, blocks: dict[str, Block]) -> Optional[St
     if block_name not in blocks:
         # skip unused blocks
         return None
-    return blocks[block_name].streams[stream_name]
+    return blocks[block_name].stream_registry[stream_name]
 
 
 def compute_loss(components, layer_discount) -> float:
