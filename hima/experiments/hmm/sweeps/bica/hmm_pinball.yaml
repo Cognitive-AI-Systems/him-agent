@@ -7,7 +7,7 @@ metric:
   goal: minimize
 parameters:
   run.run_tag:
-    values: ['hmm']
+    values: ['basic_hmm']
   run.seed:
     values: [43228, 78273, 83207]
   hmm.cells_per_column:
