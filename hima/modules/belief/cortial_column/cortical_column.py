@@ -33,11 +33,6 @@ class CorticalColumn:
         self.output_sdr = SDR(self.encoder.getNumColumns())
 
     def observe(self, local_input, external_input, learn=True):
-        external_messages = np.zeros(self.layer.external_input_size)
-        external_messages[external_input] = 1
-
-        self.layer.set_external_messages(external_messages)
-
         # predict current local input step
         self.layer.predict()
 
@@ -47,11 +42,19 @@ class CorticalColumn:
         )
 
         self.input_sdr.sparse = local_input
-        self.encoder.compute(self.input_sdr, True, self.output_sdr)
+        self.encoder.compute(self.input_sdr, learn, self.output_sdr)
 
         self.layer.observe(self.output_sdr.sparse, learn=learn)
 
         self.layer.set_context_messages(self.layer.internal_forward_messages)
+
+        if external_input is not None:
+            external_messages = np.zeros(self.layer.external_input_size)
+            external_messages[external_input] = 1
+        else:
+            external_messages = None
+
+        self.layer.set_external_messages(external_messages)
 
     def predict(self, context_messages, external_messages=None):
         self.layer.set_context_messages(context_messages)
@@ -63,6 +66,7 @@ class CorticalColumn:
             learn=False
         )
 
-    def reset(self, context_messages):
+    def reset(self, context_messages, external_messages):
         self.layer.reset()
         self.layer.set_context_messages(context_messages)
+        self.layer.set_external_messages(external_messages)
