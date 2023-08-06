@@ -10,9 +10,10 @@ log_gif_fps: 5
 
 env_conf: 'configs/animalai/default.yaml'
 agent_conf: 'configs/agent/default.yaml'
-layer_conf: 'configs/layer/animalai.yaml'
+layer_conf: 'configs/layer/default.yaml'
 encoder_conf: 'configs/encoder/sp_ensemble.yaml'
 
+experiment: animalai
 setup: 'competition/01-01-01.yaml'
 
 seed: null
