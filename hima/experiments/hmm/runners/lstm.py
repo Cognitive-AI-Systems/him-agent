@@ -509,7 +509,7 @@ class PinballTest:
                     total_surprise += surprise
 
                     if self.decoder is not None:
-                        decoded_probs = self.decoder.decode(column_probs, update=True)
+                        decoded_probs = self.decoder.decode(column_probs, learn=True)
 
                         surprise_decoder = get_surprise(
                             decoded_probs,
@@ -527,7 +527,7 @@ class PinballTest:
 
                         if self.decoder is not None:
                             hidden_prediction = column_probs.reshape(self.obs_shape)
-                            decoded_probs = self.decoder.decode(column_probs, update=True)
+                            decoded_probs = self.decoder.decode(column_probs, learn=True)
                             decoded_probs = decoded_probs.reshape(self.encoder.getInputDimensions())
                         else:
                             decoded_probs = column_probs.reshape(self.obs_shape)
