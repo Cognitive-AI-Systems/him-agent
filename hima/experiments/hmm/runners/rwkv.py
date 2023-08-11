@@ -2,30 +2,30 @@
 #  All rights reserved.
 #
 #  Licensed under the AGPLv3 license. See LICENSE in the project root for license information.
-
-from hima.modules.baselines.lstm import LSTMWMIterative
-from hima.envs.mpg.mpg import MultiMarkovProcessGrammar, draw_mpg
-from hima.modules.htm.spatial_pooler import SPDecoder, HtmSpatialPooler, SPEnsemble
-from htm.bindings.sdr import SDR
-from hima.experiments.hmm.runners.utils import get_surprise
-
-try:
-    from pinball import Pinball
-except ModuleNotFoundError:
-    Pinball = None
+import os
+import pickle
+import sys
+from pathlib import Path
 
 import numpy as np
+from htm.bindings.sdr import SDR
 from scipy.special import rel_entr
-from pathlib import Path
-import pickle
-import matplotlib.pyplot as plt
-import wandb
-import yaml
-import os
-import sys
-import ast
-import imageio
-from copy import copy
+
+from hima.common.config.base import override_config, read_config
+from hima.common.lazy_imports import lazy_import
+from hima.common.run.argparse import parse_arg_list
+from hima.envs.mpg.mpg import MultiMarkovProcessGrammar, draw_mpg
+from hima.experiments.hmm.runners.utils import get_surprise
+from hima.modules.baselines.lstm import LSTMWMIterative
+from hima.modules.htm.spatial_pooler import SPDecoder, HtmSpatialPooler, SPEnsemble
+
+wandb = lazy_import('wandb')
+imageio = lazy_import('imageio')
+plt = lazy_import('matplotlib.pyplot')
+try:
+    Pinball = lazy_import('pinball')
+except ModuleNotFoundError:
+    Pinball = None
 
 
 class MPGTest:
@@ -339,6 +339,7 @@ class PinballTest:
             f"{conf['run']['setup']}.json"
         )
 
+        from pinball import Pinball
         self.env = Pinball(**conf['env'])
 
         obs = self.env.obs()
@@ -575,8 +576,8 @@ class PinballTest:
                                         (hidden_prediction * 255).astype(np.uint8)
                                     )
 
-                        obs_probs_stack.append(copy(obs_probs))
-                        hidden_probs_stack.append(copy(hidden_probs))
+                        obs_probs_stack.append(obs_probs)
+                        hidden_probs_stack.append(hidden_probs)
 
                         # remove empty lists
                         obs_probs_stack = [x for x in obs_probs_stack if len(x) > 0]
@@ -706,50 +707,25 @@ def main(config_path):
 
     config = dict()
 
-    with open(config_path, 'r') as file:
-        config['run'] = yaml.load(file, Loader=yaml.Loader)
+    config['run'] = read_config(config_path)
+    config['hmm'] = read_config(config['run']['hmm_conf'])
+    config['env'] = read_config(config['run']['env_conf'])
 
-    with open(config['run']['hmm_conf'], 'r') as file:
-        config['hmm'] = yaml.load(file, Loader=yaml.Loader)
-
-    with open(config['run']['env_conf'], 'r') as file:
-        config['env'] = yaml.load(file, Loader=yaml.Loader)
     sp_conf = config['run'].get('sp_conf', None)
     if sp_conf is not None:
-        with open(sp_conf, 'r') as file:
-            config['sp'] = yaml.load(file, Loader=yaml.Loader)
+        config['sp'] = read_config(sp_conf)
 
-    for arg in sys.argv[2:]:
-        key, value = arg.split('=')
-
-        try:
-            value = ast.literal_eval(value)
-        except ValueError:
-            ...
-
-        key = key.lstrip('-')
-        if key.endswith('.'):
-            # a trick that allow distinguishing sweep params from config params
-            # by adding a suffix `.` to sweep param - now we should ignore it
-            key = key[:-1]
-        tokens = key.split('.')
-        c = config
-        for k in tokens[:-1]:
-            if not k:
-                # a trick that allow distinguishing sweep params from config params
-                # by inserting additional dots `.` to sweep param - we just ignore it
-                continue
-            if 0 in c:
-                k = int(k)
-            c = c[k]
-        c[tokens[-1]] = value
+    overrides = parse_arg_list(sys.argv[2:])
+    override_config(config, overrides)
 
     if config['run']['seed'] is None:
         config['run']['seed'] = np.random.randint(0, np.iinfo(np.int32).max)
 
     if config['run']['log']:
+        import wandb
+        import matplotlib.pyplot as plt
         logger = wandb.init(
-            project=config['run']['project_name'], entity=os.environ['WANDB_ENTITY'],
+            project=config['run']['project_name'], entity=os.environ.get('WANDB_ENTITY', None),
             config=config
         )
     else:
