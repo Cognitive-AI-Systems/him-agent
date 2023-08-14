@@ -208,7 +208,9 @@ class AnimalAITest:
 
                 events = self.preprocess(obs)
 
-                pred_sr, gen_sr = self.agent.observe((events, action), learn=True)
+                pred_sr, gen_sr = self.agent.observe(
+                    (events, action), learn=True, raw_observation=self.prev_image
+                )
                 self.agent.reinforce(reward)
 
                 if running:
@@ -448,7 +450,12 @@ class PinballTest:
             )
 
     def run(self):
+        episode_print_schedule = 50
+
         for i in range(self.n_episodes):
+            if i % episode_print_schedule == 0:
+                print(f'Episode {i}')
+
             steps = 0
             running = True
             action = None
