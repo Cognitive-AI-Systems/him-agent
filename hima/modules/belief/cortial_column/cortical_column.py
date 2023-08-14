@@ -33,7 +33,7 @@ class CorticalColumn:
         self.input_sdr = SDR(self.encoder.getNumInputs())
         self.output_sdr = SDR(self.encoder.getNumColumns())
 
-    def observe(self, local_input, external_input, learn=True):
+    def observe(self, local_input, external_input, learn=True, raw_observation=None):
         # predict current local input step
         if external_input is not None:
             external_messages = np.zeros(self.layer.external_input_size)
@@ -47,7 +47,7 @@ class CorticalColumn:
         self.predicted_image = self.decoder.decode(
             self.layer.prediction_columns,
             learn=learn,
-            correct_obs=external_messages
+            correct_obs=raw_observation
         )
 
         self.input_sdr.sparse = local_input
