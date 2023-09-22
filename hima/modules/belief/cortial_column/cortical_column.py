@@ -8,7 +8,7 @@ import numpy as np
 from htm.bindings.sdr import SDR
 
 from hima.modules.belief.cortial_column.layer import Layer
-from hima.modules.baselines.hmm import CHMMLayer
+from hima.modules.baselines.hmm import FCHMMLayer
 from hima.modules.htm.spatial_pooler import SPEnsemble, SPDecoder
 
 
@@ -19,7 +19,7 @@ class CorticalColumn:
     """
     def __init__(
             self,
-            layer: Union[Layer, CHMMLayer],
+            layer: Union[Layer, FCHMMLayer],
             encoder: Optional[SPEnsemble],
             decoder: Optional[SPDecoder]
     ):
