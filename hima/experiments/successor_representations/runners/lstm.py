@@ -16,7 +16,6 @@ from hima.common.utils import to_gray_img, isnone
 from hima.experiments.successor_representations.runners.utils import print_digest, make_decoder
 from hima.modules.baselines.lstm import LstmLayer, to_numpy, TLstmLayerHiddenState
 from hima.modules.belief.cortial_column.cortical_column import CorticalColumn
-from hima.modules.belief.utils import softmax
 
 wandb = lazy_import('wandb')
 
@@ -28,23 +27,13 @@ class LstmBioHima(BioHIMA):
         super().__init__(cortical_column, **kwargs)
 
     def _extract_collapse_message(self, context_messages: TLstmLayerHiddenState):
-        # (bool, (cell state, hidden state)): cell state is used for observation prediction
-        _, (msg, _) = context_messages
-        # cell (==observation logits) state: (full_hidden_size)
-        msg = to_numpy(msg)
+        # extract model state from layer state
+        _, (state_out, _) = context_messages
 
-        # NB: at this point action probs should be already applied to the msg
-        # i.e. it is executed with the lstm state after `predict` but before `observe`
-
-        # => reshape to split into n_actions heads
-        n_actions = self.cortical_column.layer.n_external_states
-        msg = msg.reshape(n_actions, -1)
-
-        # then sum them out to get `expectation over action policy`
-        msg = np.sum(msg, axis=0)
-        # normalize result to get probs-like message
-        msg = softmax(msg).flatten()
-        return msg
+        # convert model hidden state to probabilities
+        # noinspection PyUnresolvedReferences
+        state_probs_out = self.cortical_column.layer.model.as_probabilistic_out(state_out)
+        return to_numpy(state_probs_out)
 
     def td_update_sr(self, target_sr, predicted_sr, prediction_cells: TLstmLayerHiddenState):
         msg = self._extract_collapse_message(prediction_cells)
@@ -99,8 +88,12 @@ class AnimalAITest:
         self.n_actions = len(self.actions)
 
         # assembly agent
-        encoder_type = conf['run']['encoder']
-        encoder_conf = conf['encoder']
+        if 'encoder' in conf:
+            encoder_type = conf['run']['encoder']
+            encoder_conf = conf['encoder']
+        else:
+            encoder_type = None
+            encoder_conf = None
         layer_conf = conf['layer']
 
         if encoder_type == 'sp_ensemble':
@@ -130,7 +123,10 @@ class AnimalAITest:
             layer_conf['n_obs_vars'] = encoder.n_groups
             layer_conf['n_obs_states'] = encoder.getSingleNumColumns()
         else:
-            raise ValueError(f'Encoder type {encoder_type} is not supported')
+            encoder = None
+            decoder = None
+            layer_conf['n_obs_vars'] = np.prod(self.raw_obs_shape)
+            layer_conf['n_obs_states'] = 1
 
         layer_conf['n_external_vars'] = 1
         layer_conf['n_external_states'] = self.n_actions
@@ -160,6 +156,7 @@ class AnimalAITest:
                     'main_metrics/reward': np.sum,
                     'main_metrics/steps': np.mean,
                     'layer/surprise_hidden': np.mean,
+                    'layer/loss': np.mean,
                     'agent/td_error': np.mean
                 },
                 self.logger
@@ -187,6 +184,7 @@ class AnimalAITest:
                     'main_metrics/reward': np.sum,
                     'main_metrics/steps': np.mean,
                     'layer/surprise_hidden': np.mean,
+                    'layer/loss': np.mean,
                     'agent/td_error': np.mean
                 },
                 self.logger
@@ -242,9 +240,11 @@ class AnimalAITest:
                     self.environment.set_actions(self.behavior, aai_action.action_tuple)
 
                 # >>> logging
+                # noinspection PyUnresolvedReferences
                 self.scalar_metrics.update({
                     'main_metrics/reward': reward,
                     'layer/surprise_hidden': self.agent.surprise,
+                    'layer/loss': self.agent.cortical_column.layer.last_loss_value,
                     'agent/td_error': self.agent.td_error
                 })
                 if self.logger is not None:
@@ -331,8 +331,12 @@ class PinballTest:
         self.n_actions = len(self.actions)
 
         # assembly agent
-        encoder_type = conf['run']['encoder']
-        encoder_conf = conf['encoder']
+        if 'encoder' in conf:
+            encoder_type = conf['run']['encoder']
+            encoder_conf = conf['encoder']
+        else:
+            encoder_type = None
+            encoder_conf = None
         layer_conf = conf['layer']
 
         if encoder_type == 'sp_ensemble':
@@ -361,7 +365,10 @@ class PinballTest:
             layer_conf['n_obs_vars'] = encoder.n_groups
             layer_conf['n_obs_states'] = encoder.getSingleNumColumns()
         else:
-            raise ValueError(f'Encoder type {encoder_type} is not supported')
+            encoder = None
+            decoder = None
+            layer_conf['n_obs_vars'] = np.prod(self.raw_obs_shape)
+            layer_conf['n_obs_states'] = 1
 
         layer_conf['n_external_vars'] = 1
         layer_conf['n_external_states'] = self.n_actions
@@ -388,6 +395,7 @@ class PinballTest:
                     'main_metrics/reward': np.sum,
                     'main_metrics/steps': np.mean,
                     'layer/surprise_hidden': np.mean,
+                    'layer/loss': np.mean,
                     'agent/td_error': np.mean
                 },
                 self.logger
@@ -415,6 +423,7 @@ class PinballTest:
                     'main_metrics/reward': np.sum,
                     'main_metrics/steps': np.mean,
                     'layer/surprise_hidden': np.mean,
+                    'layer/loss': np.mean,
                     'agent/td_error': np.mean
                 },
                 self.logger
@@ -454,9 +463,11 @@ class PinballTest:
                     self.environment.act(pinball_action)
 
                 # >>> logging
+                # noinspection PyUnresolvedReferences
                 self.scalar_metrics.update({
                     'main_metrics/reward': reward,
                     'layer/surprise_hidden': self.agent.surprise,
+                    'layer/loss': self.agent.cortical_column.layer.last_loss_value,
                     'agent/td_error': self.agent.td_error
                 })
                 if self.logger is not None:
@@ -539,8 +550,9 @@ def main(config_path):
     config['env'] = read_config(config['run']['env_conf'])
     config['agent'] = read_config(config['run']['agent_conf'])
     config['layer'] = read_config(config['run']['layer_conf'])
-    config['encoder'] = read_config(config['run']['encoder_conf'])
 
+    if 'encoder_conf' in config['run']:
+        config['encoder'] = read_config(config['run']['encoder_conf'])
     if 'decoder_conf' in config['run']:
         config['decoder'] = read_config(config['run']['decoder_conf'])
 
