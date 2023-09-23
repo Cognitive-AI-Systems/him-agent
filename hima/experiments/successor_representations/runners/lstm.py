@@ -7,7 +7,7 @@ import sys
 
 import numpy as np
 
-from hima.agents.succesor_representations.agent import BioHIMA
+from hima.agents.succesor_representations.agent import BioHIMA, SrEstimatePlanning
 from hima.common.config.base import read_config, override_config
 from hima.common.lazy_imports import lazy_import
 from hima.common.run.argparse import parse_arg_list
@@ -26,6 +26,66 @@ class LstmBioHima(BioHIMA):
 
     def __init__(self, cortical_column: CorticalColumn, **kwargs):
         super().__init__(cortical_column, **kwargs)
+
+    def generate_sr(
+            self,
+            n_steps,
+            initial_messages,
+            initial_prediction,
+            approximate_tail=True,
+            save_state=True
+    ):
+        """
+            n_steps: number of prediction steps. If n_steps is 0 and approximate_tail is True,
+            then this function is equivalent to predict_sr.
+        """
+        if save_state:
+            self._make_state_snapshot()
+
+        sr = np.zeros_like(self.observation_messages)
+
+        # represent state after getting observation
+        context_messages = initial_messages
+        # represent predicted observation
+        predicted_observation = initial_prediction
+
+        discount = 1.0
+        for t in range(n_steps):
+            sr += predicted_observation * discount
+
+            if self.sr_estimate_planning == SrEstimatePlanning.UNIFORM:
+                action_dist = None
+            else:
+                # on/off-policy
+                # NB: evaluate actions directly with prediction, not with n-step planning!
+                action_values = self.evaluate_actions(with_planning=False)
+                action_dist = self._get_action_selection_distribution(
+                    action_values,
+                    on_policy=self.sr_estimate_planning == SrEstimatePlanning.ON_POLICY
+                )
+
+            self.cortical_column.predict(context_messages, external_messages=action_dist)
+            predicted_observation = self.cortical_column.layer.prediction_columns
+
+            # THE ONLY ADDED CHANGE TO HIMA: explicitly observe predicted_observation
+            self.cortical_column.layer.observe(predicted_observation, learn=False)
+            # setting context is needed for action evaluation further on
+            self.cortical_column.layer.set_context_messages(
+                self.cortical_column.layer.internal_forward_messages
+            )
+            # ======
+
+            context_messages = self.cortical_column.layer.internal_forward_messages.copy()
+            discount *= self.gamma
+
+        if approximate_tail:
+            sr += self.predict_sr(context_messages) * discount
+
+        if save_state:
+            self._restore_last_snapshot()
+
+        sr /= self.cortical_column.layer.n_hidden_vars
+        return sr
 
     def _extract_collapse_message(self, context_messages: TLstmLayerHiddenState):
         # extract model state from layer state
@@ -145,7 +205,7 @@ class AnimalAITest:
         self.reset_context_period = conf['run'].get('reset_context_period', 0)
         self.action_inertia = conf['run'].get('action_inertia', 1)
 
-        self.initial_previous_image = self._rng.random(self.raw_obs_shape)
+        self.initial_previous_image = np.zeros(self.raw_obs_shape)
         self.prev_image = self.initial_previous_image
         self.initial_context = layer.context_messages
 
@@ -389,7 +449,7 @@ class PinballTest:
         self.max_steps = conf['run']['max_steps']
         self.update_rate = conf['run']['update_rate']
 
-        self.initial_previous_image = self._rng.random(self.raw_obs_shape)
+        self.initial_previous_image = np.zeros(self.raw_obs_shape)
         self.prev_image = self.initial_previous_image
         self.initial_context = layer.context_messages
 
