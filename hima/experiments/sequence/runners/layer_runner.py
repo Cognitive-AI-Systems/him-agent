@@ -2,12 +2,11 @@
 #  All rights reserved.
 #
 #  Licensed under the AGPLv3 license. See LICENSE in the project root for license information.
-
-from hima.modules.belief.dchmm import DCHMM
+from hima.modules.belief.cortial_column.layer import Layer, REAL_DTYPE, UINT_DTYPE
+from hima.modules.belief.cortial_column.input_layer import Encoder, Decoder
 from hima.modules.htm.spatial_pooler import SPDecoder, HtmSpatialPooler, SPEnsemble
 from htm.bindings.sdr import SDR
-from hima.experiments.hmm.runners.utils import get_surprise
-from hima.common.sdr_encoders import IntBucketEncoder
+from hima.experiments.sequence.runners.utils import get_surprise
 
 try:
     from pinball import Pinball
@@ -44,16 +43,18 @@ class PinballTest:
         self.env = Pinball(**conf['env'])
 
         obs = self.env.obs()
-        self.obs_shape = (obs.shape[0], obs.shape[1])
+        self.raw_obs_shape = (obs.shape[0], obs.shape[1])
 
         self.encoder_type = conf['run']['encoder']
         sp_conf = conf.get('sp', None)
+        input_layer_conf = conf.get('input_layer', None)
+        decoder_conf = conf.get('decoder', None)
 
         if self.encoder_type == 'one_sp':
             assert sp_conf is not None
             sp_conf['seed'] = self.seed
             self.encoder = HtmSpatialPooler(
-                self.obs_shape,
+                self.raw_obs_shape,
                 **sp_conf
             )
             self.obs_shape = self.encoder.getColumnDimensions()
@@ -66,11 +67,10 @@ class PinballTest:
             self.n_obs_states = 1
 
             self.surprise_mode = 'bernoulli'
-
         elif self.encoder_type == 'sp_ensemble':
             assert sp_conf is not None
             sp_conf['seed'] = self.seed
-            sp_conf['inputDimensions'] = list(self.obs_shape)
+            sp_conf['inputDimensions'] = list(self.raw_obs_shape)
             n_sp = sp_conf.pop('n_sp')
             self.encoder = SPEnsemble(
                 n_sp,
@@ -81,25 +81,60 @@ class PinballTest:
             self.sp_input = SDR(self.encoder.getNumInputs())
             self.sp_output = SDR(self.encoder.getNumColumns())
 
-            self.decoder = SPDecoder(self.encoder)
+            if decoder_conf is not None:
+                decoder_conf['n_context_vars'] = n_sp
+                decoder_conf['n_context_states'] = shape[0]*shape[1]
+                decoder_conf['n_obs_vars'] = self.raw_obs_shape[0] * self.raw_obs_shape[1]
+                decoder_conf['n_obs_states'] = 2
+                self.decoder = Decoder(**decoder_conf)
+            else:
+                self.decoder = SPDecoder(self.encoder)
 
             self.n_obs_vars = self.encoder.n_groups
             self.n_obs_states = self.encoder.sps[0].getNumColumns()
 
             self.surprise_mode = 'categorical'
+        elif self.encoder_type == 'input_layer':
+            assert input_layer_conf is not None
+            encoder_conf = input_layer_conf.get('encoder')
+            decoder_conf = input_layer_conf.get('decoder')
+            encoder_conf['seed'] = self.seed
+            decoder_conf['seed'] = self.seed
+
+            encoder_conf['n_context_vars'] = self.raw_obs_shape[0] * self.raw_obs_shape[1]
+            encoder_conf['n_context_states'] = 2
+
+            self.encoder = Encoder(**encoder_conf)
+            self.n_obs_vars = self.encoder.n_hidden_vars
+            self.n_obs_states = self.encoder.n_hidden_states
+            self.obs_shape = (self.n_obs_vars, self.n_obs_states)
+
+            decoder_conf['n_context_vars'] = self.encoder.n_hidden_vars
+            decoder_conf['n_context_states'] = self.encoder.n_hidden_states
+            decoder_conf['n_obs_vars'] = self.encoder.n_context_vars
+            decoder_conf['n_obs_states'] = self.encoder.n_context_states
+
+            self.decoder = Decoder(**decoder_conf)
+
+            self.surprise_mode = 'categorical'
+            self.sp_input = None
+            self.sp_output = None
         else:
             self.encoder = None
             self.sp_input = None
             self.sp_output = None
             self.decoder = None
 
-            self.n_obs_vars = self.obs_shape[0] * self.obs_shape[1]
+            self.n_obs_vars = self.raw_obs_shape[0] * self.raw_obs_shape[1]
             self.n_obs_states = 1
+            self.obs_shape = self.raw_obs_shape
 
             self.surprise_mode = 'bernoulli'
 
         conf['hmm']['n_obs_states'] = self.n_obs_states
         conf['hmm']['n_obs_vars'] = self.n_obs_vars
+        conf['hmm']['n_context_states'] = self.n_obs_states * conf['hmm']['cells_per_column']
+        conf['hmm']['n_context_vars'] = self.n_obs_vars
 
         if 'actions' in conf['run']:
             self.actions = conf['run']['actions']
@@ -110,8 +145,6 @@ class PinballTest:
             conf['hmm']['n_external_states'] = len(self.actions)
 
             self.action = len(self.actions)
-            self.action_encoder = IntBucketEncoder(len(self.actions), 1)
-
             self.is_action_observable = conf['run']['action_observable']
             self.action_delay = conf['run']['action_delay']
         else:
@@ -120,7 +153,7 @@ class PinballTest:
             self.actions = None
             self.action = None
 
-        self.hmm = DCHMM(**conf['hmm'])
+        self.hmm = Layer(**conf['hmm'])
 
         self.start_actions = conf['run']['start_actions']
         self.start_positions = conf['run']['start_positions']
@@ -130,6 +163,7 @@ class PinballTest:
         self.max_steps = conf['run']['max_steps']
         self.save_model = conf['run']['save_model']
         self.log_fps = conf['run']['log_gif_fps']
+        self.internal_dependence_1step = conf['run']['internal_dependence_1step']
 
         self._rng = np.random.default_rng(self.seed)
 
@@ -155,8 +189,8 @@ class PinballTest:
 
             obs_probs_stack = []
             hidden_probs_stack = []
-            n_step_surprise_obs = [list() for t in range(self.prediction_steps)]
-            n_step_surprise_hid = [list() for t in range(self.prediction_steps)]
+            n_step_surprise_obs = [list() for _ in range(self.prediction_steps)]
+            n_step_surprise_hid = [list() for _ in range(self.prediction_steps)]
 
             steps = 0
 
@@ -169,13 +203,13 @@ class PinballTest:
                 writer_raw = imageio.get_writer(
                     f'/tmp/{self.logger.name}_raw_ep{i}.gif',
                     mode='I',
-                    fps=self.log_fps
+                    duration=1000/self.log_fps,
                 )
                 if self.encoder is not None:
                     writer_hidden = imageio.get_writer(
                         f'/tmp/{self.logger.name}_hidden_ep{i}.gif',
                         mode='I',
-                        fps=self.log_fps
+                        duration=1000/self.log_fps,
                     )
                 else:
                     writer_hidden = None
@@ -195,6 +229,12 @@ class PinballTest:
             prev_im = self.preprocess(self.env.obs())
             prev_diff = np.zeros_like(prev_im)
 
+            initial_context = np.zeros_like(self.hmm.context_messages)
+            initial_context[
+                np.arange(self.hmm.n_hidden_vars) * self.hmm.n_hidden_states
+            ] = 1
+            self.hmm.set_context_messages(initial_context)
+
             while True:
                 self.env.step()
                 raw_im = self.preprocess(self.env.obs())
@@ -202,15 +242,7 @@ class PinballTest:
                 diff = np.abs(raw_im - prev_im) >= thresh
                 prev_im = raw_im.copy()
 
-                obs_state = np.flatnonzero(diff)
-
-                if self.encoder is not None:
-                    self.sp_input.sparse = obs_state
-                    self.encoder.compute(self.sp_input, True, self.sp_output)
-                    obs_state = self.sp_output.sparse
-
-                self.hmm.predict_cells()
-                column_probs = self.hmm.predict_columns()
+                raw_obs_state = np.flatnonzero(diff)
 
                 if self.actions is not None:
                     if steps == self.action_delay:
@@ -227,20 +259,61 @@ class PinballTest:
                     else:
                         action = len(self.actions) - 1
 
-                    action_code = self.action_encoder.encode(action)
-
                     action_probs = np.zeros(len(self.actions))
                     action_probs[action] = 1
                 else:
-                    action_code = None
                     action_probs = None
+
+                self.hmm.set_external_messages(action_probs)
+                self.hmm.predict(
+                    include_internal_connections=(
+                            self.hmm.enable_internal_connections and self.internal_dependence_1step
+                    )
+                )
+                column_probs = self.hmm.prediction_columns
+
+                if self.decoder is not None:
+                    if type(self.decoder) is SPDecoder:
+                        decoded_probs = self.decoder.decode(column_probs, learn=True)
+                    else:
+                        dense_raw_obs = np.asarray(diff, dtype=REAL_DTYPE).flatten()
+                        observation = np.arange(
+                            0,
+                            self.decoder.n_obs_vars * self.decoder.n_obs_states,
+                            self.decoder.n_obs_states
+                        ) + dense_raw_obs
+
+                        decoded_probs = self.decoder.decode(
+                            column_probs, observation.astype(UINT_DTYPE)
+                        )
+
+                        decoded_probs = decoded_probs[1::2]
+
+                if self.encoder is not None:
+                    if self.encoder_type == 'input_layer':
+                        dense_raw_obs = np.asarray(diff, dtype=REAL_DTYPE).flatten()
+                        observation = np.zeros(self.encoder.context_input_size)
+                        observation[1::2] = dense_raw_obs
+                        observation[::2] = 1 - observation[1::2]
+
+                        obs_state = self.encoder.encode(
+                            observation,
+                            # column_probs,
+                            # decoded_probs
+                        )
+                    else:
+                        self.sp_input.sparse = raw_obs_state
+                        self.encoder.compute(self.sp_input, True, self.sp_output)
+                        obs_state = self.sp_output.sparse
+                else:
+                    obs_state = raw_obs_state
 
                 self.hmm.observe(
                     obs_state,
-                    learn=True,
-                    external_active_cells=action_code,
-                    external_messages=action_probs
+                    learn=True
                 )
+
+                self.hmm.set_context_messages(self.hmm.internal_forward_messages)
 
                 if steps > 0:
                     # metrics
@@ -250,10 +323,7 @@ class PinballTest:
                     total_surprise += surprise
 
                     if self.decoder is not None:
-                        decoded_probs = self.decoder.decode(column_probs, update=True)
-
-                        surprise_decoder = get_surprise(decoded_probs, self.sp_input.sparse)
-
+                        surprise_decoder = get_surprise(decoded_probs, raw_obs_state)
                         surprises_decoder.append(surprise_decoder)
                         total_surprise_decoder += surprise_decoder
 
@@ -263,12 +333,17 @@ class PinballTest:
                         hidden_probs = []
 
                         if self.prediction_steps > 1:
-                            back_up_massages = self.hmm.forward_messages.copy()
+                            back_up_massages = self.hmm.context_messages.copy()
+                            self.hmm.set_context_messages(self.hmm.prediction_cells)
 
                         if self.decoder is not None:
                             hidden_prediction = column_probs.reshape(self.obs_shape)
-                            decoded_probs = self.decoder.decode(column_probs, update=True)
-                            decoded_probs = decoded_probs.reshape(self.encoder.getInputDimensions())
+                            decoded_probs = self.decoder.decode(column_probs, learn=False)
+
+                            if type(self.decoder) is Decoder:
+                                decoded_probs = decoded_probs[1::2]
+
+                            decoded_probs = decoded_probs.reshape(self.raw_obs_shape)
                         else:
                             decoded_probs = column_probs.reshape(self.obs_shape)
                             hidden_prediction = None
@@ -284,14 +359,20 @@ class PinballTest:
                         hidden_probs.append(hidden_prediction.copy())
 
                         for j in range(self.prediction_steps - 1):
-                            self.hmm.predict_cells()
-                            column_probs = self.hmm.predict_columns()
+                            self.hmm.predict(
+                                include_internal_connections=self.hmm.enable_internal_connections
+                            )
+                            column_probs = self.hmm.prediction_columns
 
                             if self.decoder is not None:
                                 hidden_prediction = column_probs.reshape(self.obs_shape)
-                                decoded_probs = self.decoder.decode(column_probs)
+                                decoded_probs = self.decoder.decode(column_probs, learn=False)
+
+                                if type(self.decoder) is Decoder:
+                                    decoded_probs = decoded_probs[1::2]
+
                                 decoded_probs = decoded_probs.reshape(
-                                    self.encoder.getInputDimensions()
+                                    self.raw_obs_shape
                                 )
                             else:
                                 decoded_probs = column_probs.reshape(self.obs_shape)
@@ -309,10 +390,10 @@ class PinballTest:
                                     (hidden_prediction * 255).astype(np.uint8)
                                 )
 
-                            self.hmm.forward_messages = self.hmm.next_forward_messages
+                            self.hmm.set_context_messages(self.hmm.internal_forward_messages)
 
                         if self.prediction_steps > 1:
-                            self.hmm.forward_messages = back_up_massages
+                            self.hmm.set_context_messages(back_up_massages)
 
                         obs_probs_stack.append(copy(obs_probs))
                         hidden_probs_stack.append(copy(hidden_probs))
@@ -330,11 +411,11 @@ class PinballTest:
                         ):
                             surp_obs = get_surprise(
                                 p_obs.flatten(),
-                                self.sp_input.sparse
+                                raw_obs_state
                             )
                             surp_hid = get_surprise(
                                 p_hid.flatten(),
-                                self.sp_output.sparse,
+                                obs_state,
                                 mode=self.surprise_mode
                             )
                             n_step_surprise_obs[s].append(surp_obs)
@@ -353,7 +434,13 @@ class PinballTest:
 
                 steps += 1
                 prev_diff = diff.copy()
-                prev_latent = self.sp_output.dense.reshape(self.obs_shape).copy()
+
+                if self.encoder is not None:
+                    prev_latent = np.zeros(self.obs_shape).flatten()
+                    prev_latent[obs_state] = 1
+                    prev_latent = prev_latent.reshape(self.obs_shape)
+                else:
+                    prev_latent = None
 
                 if steps >= self.max_steps:
                     if writer_raw is not None:
@@ -369,9 +456,7 @@ class PinballTest:
                     {
                         'main_metrics/surprise': np.array(surprises).mean(),
                         'main_metrics/total_surprise': total_surprise,
-                        'main_metrics/steps': steps,
-                        'connections/n_segments': self.hmm.connections.numSegments(),
-                        'connections/n_factors': self.hmm.factor_connections.numSegments()
+                        'main_metrics/steps': steps
                     }, step=i
                 )
 
@@ -422,130 +507,25 @@ class PinballTest:
                         )
 
                     # factors and segments
-                    n_segments = np.zeros(self.hmm.total_cells)
-                    sum_factor_value = np.zeros(self.hmm.total_cells)
-                    for cell in range(self.hmm.total_cells):
-                        segments = self.hmm.connections.segmentsForCell(cell)
-
-                        if len(segments) > 0:
-                            value = self.hmm.log_factor_values_per_segment[segments].sum()
-                        else:
-                            value = 0
-
-                        n_segments[cell] = len(segments)
-                        sum_factor_value[cell] = value
-
-                    n_segments = n_segments.reshape((-1, self.hmm.cells_per_column)).T
-
-                    sum_factor_value = sum_factor_value.reshape((-1, self.hmm.cells_per_column)).T
+                    self.hmm.draw_factor_graph(
+                        f'/tmp/{self.logger.name}_factor_graph_ep{i}.png'
+                    )
 
                     self.logger.log(
                         {
-                            'factors/n_segments': wandb.Image(
-                                sns.heatmap(
-                                    n_segments
-                                )
+                            'factors/graph': wandb.Image(
+                                f'/tmp/{self.logger.name}_factor_graph_ep{i}.png'
                             )
                         },
                         step=i
                     )
-                    plt.close('all')
-                    self.logger.log(
-                        {
-                            'factors/sum_factor_value': wandb.Image(
-                                sns.heatmap(
-                                    sum_factor_value
-                                )
-                            )
-                        },
-                        step=i
-                    )
-                    plt.close('all')
 
-                    self.logger.log(
-                        {
-                            'factors/var_score': wandb.Image(
-                                sns.scatterplot(
-                                    self.hmm.var_score
-                                )
-                            )
-                        },
-                        step=i
-                    )
-                    plt.close('all')
-
-                    if len(self.hmm.segments_in_use) > 0:
-                        self.hmm.draw_factor_graph(
-                            f'/tmp/{self.logger.name}_factor_graph_ep{i}.png'
-                        )
-
-                        self.logger.log(
-                            {
-                                'factors/graph': wandb.Image(
-                                    f'/tmp/{self.logger.name}_factor_graph_ep{i}.png'
-                                )
-                            },
-                            step=i
-                        )
-
-                        self.logger.log(
-                            {
-                                'factors/segment_activity': wandb.Image(
-                                    sns.histplot(
-                                        self.hmm.segment_activity[
-                                            self.hmm.segments_in_use
-                                        ]
-                                    )
-                                ),
-                            },
-                            step=i
-                        )
-                        plt.close('all')
-
-                        self.logger.log(
-                            {
-                                'factors/segment_log_values': wandb.Image(
-                                    sns.histplot(
-                                        self.hmm.log_factor_values_per_segment[
-                                            self.hmm.segments_in_use
-                                        ]
-                                    )
-                                )
-                            },
-                            step=i
-                        )
-                        plt.close('all')
-
-                        self.logger.log(
-                            {
-                                'factors/segment_score': wandb.Image(
-                                    sns.histplot(
-                                        np.exp(
-                                            self.hmm.log_factor_values_per_segment[
-                                                self.hmm.segments_in_use
-                                            ]
-                                        ) * self.hmm.segment_activity[
-                                            self.hmm.segments_in_use
-                                        ]
-                                    )
-                                )
-                            },
-                            step=i
-                        )
-                        plt.close('all')
-
-                    if len(self.hmm.factor_score) > 0:
-                        self.logger.log(
-                            {
-                                'factors/score': wandb.Image(
-                                    sns.histplot(
-                                        self.hmm.factor_score
-                                    )
-                                ),
-                            },
-                            step=i
-                        )
-                        plt.close('all')
+                    for factors, type_ in zip(
+                            (self.hmm.context_factors, self.hmm.internal_factors),
+                            ('context', 'internal')
+                    ):
+                        if factors is not None:
+                            self.log_factors(factors, type_, i)
 
         if self.logger is not None and self.save_model:
             name = self.logger.name
@@ -563,6 +543,126 @@ class PinballTest:
         gray_im /= gray_im.max()
 
         return gray_im
+
+    def log_factors(self, factors, type_, step):
+        self.logger.log(
+            {
+                f'connections/n_{type_}_segments': factors.connections.numSegments(),
+                f'connections/n_{type_}_factors': factors.factor_connections.numSegments()
+            }, step=step
+        )
+
+        n_segments = np.zeros(self.hmm.internal_cells)
+        sum_factor_value = np.zeros(self.hmm.internal_cells)
+        for cell in range(self.hmm.internal_cells):
+            segments = factors.connections.segmentsForCell(cell)
+
+            if len(segments) > 0:
+                value = np.exp(factors.log_factor_values_per_segment[segments]).sum()
+            else:
+                value = 0
+
+            n_segments[cell] = len(segments)
+            sum_factor_value[cell] = value
+
+        n_segments = n_segments.reshape((-1, self.hmm.cells_per_column)).T
+
+        sum_factor_value = sum_factor_value.reshape((-1, self.hmm.cells_per_column)).T
+
+        self.logger.log(
+            {
+                f'{type_}_factors/n_segments': wandb.Image(
+                    sns.heatmap(
+                        n_segments
+                    )
+                )
+            },
+            step=step
+        )
+        plt.close('all')
+        self.logger.log(
+            {
+                f'{type_}_factors/sum_factor_value': wandb.Image(
+                    sns.heatmap(
+                        sum_factor_value
+                    )
+                )
+            },
+            step=step
+        )
+        plt.close('all')
+
+        self.logger.log(
+            {
+                f'{type_}_factors/var_score': wandb.Image(
+                    sns.scatterplot(
+                        factors.var_score
+                    )
+                )
+            },
+            step=step
+        )
+        plt.close('all')
+
+        if len(factors.segments_in_use) > 0:
+            self.logger.log(
+                {
+                    f'{type_}_factors/_segment_activity': wandb.Image(
+                        sns.histplot(
+                            factors.segment_activity[
+                                factors.segments_in_use
+                            ]
+                        )
+                    ),
+                },
+                step=step
+            )
+            plt.close('all')
+
+            self.logger.log(
+                {
+                    f'{type_}_factors/segment_log_values': wandb.Image(
+                        sns.histplot(
+                            factors.log_factor_values_per_segment[
+                                factors.segments_in_use
+                            ]
+                        )
+                    )
+                },
+                step=step
+            )
+            plt.close('all')
+
+            self.logger.log(
+                {
+                    f'{type_}_factors/segment_score': wandb.Image(
+                        sns.histplot(
+                            np.exp(
+                                factors.log_factor_values_per_segment[
+                                    factors.segments_in_use
+                                ]
+                            ) * factors.segment_activity[
+                                factors.segments_in_use
+                            ]
+                        )
+                    )
+                },
+                step=step
+            )
+            plt.close('all')
+
+            # if len(factors.factor_score) > 0:
+            #     self.logger.log(
+            #         {
+            #             f'{type_}_factors/score': wandb.Image(
+            #                 sns.histplot(
+            #                     factors.factor_score
+            #                 )
+            #             ),
+            #         },
+            #         step=step
+            #     )
+            #     plt.close('all')
 
 
 def main(config_path):
@@ -584,6 +684,16 @@ def main(config_path):
     if sp_conf is not None:
         with open(sp_conf, 'r') as file:
             config['sp'] = yaml.load(file, Loader=yaml.Loader)
+
+    input_layer_conf = config['run'].get('input_layer_conf', None)
+    if input_layer_conf is not None:
+        with open(input_layer_conf, 'r') as file:
+            config['input_layer'] = yaml.load(file, Loader=yaml.Loader)
+
+    decoder_conf = config['run'].get('decoder_conf', None)
+    if decoder_conf is not None:
+        with open(decoder_conf, 'r') as file:
+            config['decoder'] = yaml.load(file, Loader=yaml.Loader)
 
     for arg in sys.argv[2:]:
         key, value = arg.split('=')
@@ -632,5 +742,5 @@ def main(config_path):
 
 
 if __name__ == '__main__':
-    default_config = 'configs/runner/dhmm/pinball.yaml'
+    default_config = 'configs/runner/layer/pinball.yaml'
     main(os.environ.get('RUN_CONF', default_config))

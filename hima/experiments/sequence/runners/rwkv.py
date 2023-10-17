@@ -15,7 +15,7 @@ from hima.common.config.base import override_config, read_config
 from hima.common.lazy_imports import lazy_import
 from hima.common.run.argparse import parse_arg_list
 from hima.envs.mpg.mpg import MultiMarkovProcessGrammar, draw_mpg
-from hima.experiments.hmm.runners.utils import get_surprise
+from hima.experiments.sequence.runners.utils import get_surprise
 from hima.modules.baselines.lstm import LSTMWMIterative
 from hima.modules.htm.spatial_pooler import SPDecoder, HtmSpatialPooler, SPEnsemble
 
