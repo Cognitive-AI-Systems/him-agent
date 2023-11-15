@@ -70,6 +70,9 @@ def _resolve_spatial_pooler(type_tag: str):
     if type_tag == 'sp.vectorized':
         from hima.experiments.temporal_pooling.stp.sp import SpatialPooler
         return SpatialPooler
+    if type_tag == 'sp.depr':
+        from hima.experiments.temporal_pooling.stp.sp_depr import SpatialPooler
+        return SpatialPooler
     if type_tag == 'sp.list':
         from hima.experiments.temporal_pooling.stp.sp_list import SpatialPooler
         return SpatialPooler
