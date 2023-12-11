@@ -21,14 +21,17 @@ class GridWorld:
 
         self.h, self.w = self.colors.shape
 
+        self.return_state = observation_radius < 0
         self.observation_radius = observation_radius
-        # pad colors
-        self.colors = np.pad(
-            self.colors,
-            self.observation_radius,
-            mode='constant',
-            constant_values=-1
-        )
+
+        if not self.return_state:
+            # pad colors
+            self.colors = np.pad(
+                self.colors,
+                self.observation_radius,
+                mode='constant',
+                constant_values=-1
+            )
 
         self.start_r = None
         self.start_c = None
@@ -50,13 +53,16 @@ class GridWorld:
     def obs(self):
         assert self.r is not None
         assert self.c is not None
-        shift = self.observation_radius
+        if self.return_state:
+            obs = (self.r, self.c)
+        else:
+            shift = self.observation_radius
 
-        start_r, start_c = self.r, self.c
-        end_r, end_c = self.r + 2*shift+1, self.c + 2*shift+1
-        colors = self.colors[start_r:end_r, start_c:end_c]
+            start_r, start_c = self.r, self.c
+            end_r, end_c = self.r + 2*shift+1, self.c + 2*shift+1
+            obs = self.colors[start_r:end_r, start_c:end_c]
         return (
-            colors,
+            obs,
             self.rewards[self.r, self.c] + self.default_reward,
             bool(self.terminals[self.r, self.c])
         )
