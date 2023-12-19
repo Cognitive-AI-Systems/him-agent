@@ -9,7 +9,7 @@ from enum import Enum, auto
 import numpy as np
 from numpy.random import Generator
 
-from hima.common.float_sdr import RateSdr
+from hima.common.sdrr import RateSdr
 from hima.common.sdr import SparseSdr
 from hima.common.sds import Sds
 from hima.common.utils import timed
