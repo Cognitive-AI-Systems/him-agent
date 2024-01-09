@@ -505,7 +505,7 @@ class LstmBioHima(BioHIMA):
         if save_state:
             self._restore_last_snapshot()
 
-        sr /= self.cortical_column.layer.n_hidden_vars
+        # sr /= self.cortical_column.layer.n_hidden_vars
 
         if return_predictions:
             return sr, predictions
