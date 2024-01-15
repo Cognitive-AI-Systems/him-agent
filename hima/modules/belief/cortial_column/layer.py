@@ -267,6 +267,7 @@ class Layer:
             enable_context_connections: bool = True,
             enable_internal_connections: bool = True,
             cells_activity_lr: float = 0.1,
+            replace_prior: bool = True,
             bursting_threshold: float = EPS,
             seed: int = None,
     ):
@@ -290,6 +291,7 @@ class Layer:
         self.external_vars_boost = external_vars_boost
         self.unused_vars_boost = unused_vars_boost
         self.cells_activity_lr = cells_activity_lr
+        self.replace_uniform_prior = replace_prior
         self.bursting_threshold = bursting_threshold
 
         self.cells_per_column = cells_per_column
@@ -574,22 +576,23 @@ class Layer:
 
         messages = normalize(messages * obs_factor, obs_factor)
 
-        # detect bursting vars
-        bursting_vars_mask = self._detect_bursting_vars(messages, obs_factor)
+        if self.replace_uniform_prior:
+            # detect bursting vars
+            bursting_vars_mask = self._detect_bursting_vars(messages, obs_factor)
 
-        # replace priors for bursting vars
-        if np.any(bursting_vars_mask):
-            # TODO decrease probability to sample frequently active cells
-            # TODO decrease probability to sample cells with many segments
-            bursting_factor = obs_factor[bursting_vars_mask]
-            winners = self._sample_cells(normalize(bursting_factor))
-            bursting_factor = sparse_to_dense(
-                winners,
-                size=bursting_factor.size,
-                dtype=bursting_factor.dtype
-            ).reshape(bursting_factor.shape)
+            # replace priors for bursting vars
+            if np.any(bursting_vars_mask):
+                # TODO decrease probability to sample frequently active cells
+                # TODO decrease probability to sample cells with many segments
+                bursting_factor = obs_factor[bursting_vars_mask]
+                winners = self._sample_cells(normalize(bursting_factor))
+                bursting_factor = sparse_to_dense(
+                    winners,
+                    size=bursting_factor.size,
+                    dtype=bursting_factor.dtype
+                ).reshape(bursting_factor.shape)
 
-            messages[bursting_vars_mask] = bursting_factor
+                messages[bursting_vars_mask] = bursting_factor
 
         self.internal_forward_messages = messages
 
