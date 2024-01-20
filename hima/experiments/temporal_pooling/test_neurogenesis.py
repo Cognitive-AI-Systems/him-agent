@@ -15,12 +15,13 @@ from hima.common.config.global_config import GlobalConfig
 from hima.common.run.wandb import get_logger
 from hima.common.sds import TSdsShortNotation, Sds
 from hima.common.timer import timer, print_with_timestamp
-from hima.common.utils import isnone
+from hima.common.utils import isnone, prepend_dict_keys
 from hima.experiments.temporal_pooling.data.synthetic_patterns import (
     sample_random_sdr,
     sample_noisy_sdr
 )
 from hima.experiments.temporal_pooling.resolvers.type_resolver import StpLazyTypeResolver
+from hima.experiments.temporal_pooling.stats.sdr_tracker import SdrTracker
 from hima.experiments.temporal_pooling.utils import resolve_random_seed
 
 if TYPE_CHECKING:
@@ -82,7 +83,12 @@ class NeurogenesisExperiment:
             layer, feedforward_sds=self.input_sds, output_sds=self.output_sds,
         )
 
+        sdr_tracker_config = dict(step_flush_schedule=100, aggregate_flush_schedule=100)
+        self.input_sdr_tracker = SdrTracker(self.input_sds, **sdr_tracker_config)
+        self.output_sdr_tracker = SdrTracker(self.output_sds, **sdr_tracker_config)
+
         self.epoch = 0
+        self.metrics = dict()
 
     def run(self):
         self.print_with_timestamp('==> Run')
@@ -97,23 +103,68 @@ class NeurogenesisExperiment:
         self.train_epoch(start=0, n_prototypes=2*self.n_prototypes)
         self.test_epoch()
 
+        # NB: log last step
+        self.log()
         self.print_with_timestamp('<==')
 
     def train_epoch(self, start, n_prototypes):
         self.print_with_timestamp(f'Epoch {self.epoch}')
         for i_sample in range(self.n_steps):
             prototype = self.data[start + self.rng.choice(n_prototypes)]
-            sdr = sample_noisy_sdr(self.rng, self.input_sds, sdr=prototype, frac=self.noise_level)
-            self.layer.compute(sdr, learn=True)
+            # NB: log just before the next step to include both step and epoch metrics,
+            # and also both train and test
+            self.log()
 
+            input_sdr = sample_noisy_sdr(self.rng, self.input_sds, prototype, self.noise_level)
+            output_sdr = self.layer.compute(input_sdr, learn=True)
+
+            self.on_step(input_sdr, output_sdr)
+
+        self.on_epoch()
         self.epoch += 1
 
     def test_epoch(self):
         for prototype in self.data:
             self.layer.compute(prototype, learn=False)
 
+    def on_step(self, input_sdr, output_sdr):
+        if not self.logger:
+            return
+
+        self.metrics |= personalize_metrics(
+            metrics=self.input_sdr_tracker.on_sdr_updated(input_sdr, False),
+            prefix='input.sdr'
+        )
+        self.metrics |= personalize_metrics(
+            metrics=self.output_sdr_tracker.on_sdr_updated(output_sdr, False),
+            prefix='output.sdr'
+        )
+
+    def on_epoch(self):
+        if not self.logger:
+            return
+
+        self.metrics |= personalize_metrics(
+            metrics=self.input_sdr_tracker.on_sequence_finished(None, False),
+            prefix='input.sdr'
+        )
+        self.metrics |= personalize_metrics(
+            metrics=self.output_sdr_tracker.on_sequence_finished(None, False),
+            prefix='output.sdr'
+        )
+
+    def log(self):
+        if not self.logger:
+            return
+
+        self.logger.log(self.metrics)
+        self.metrics = dict()
 
     def print_with_timestamp(self, *args, cond: bool = True):
         if not cond:
             return
         print_with_timestamp(self.init_time, *args)
+
+
+def personalize_metrics(metrics: dict, prefix: str):
+    return prepend_dict_keys(metrics, prefix, separator='/')
