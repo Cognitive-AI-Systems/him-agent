@@ -19,19 +19,22 @@ class MeanValue(Generic[T]):
     agg_value: T
     n_steps: float
 
+    track_avg_mass: bool
+    avg_mass: float
+
     is_array: bool
-    step_by_avg_mass: bool
     exp_decay: float
 
-    def __init__(self, *, size: int = None, step_by_avg_mass: bool = False, exp_decay: float = 0.):
+    def __init__(self, *, size: int = None, track_avg_mass: bool = False, exp_decay: float = 0.):
         self.is_array = size is not None
-        self.step_by_avg_mass = step_by_avg_mass
+        self.track_avg_mass = track_avg_mass
         self.exp_decay = exp_decay
 
         self.agg_value = np.zeros(size) if self.is_array else 0.
         self.n_steps = 0.
+        self.avg_mass = 0.
 
-    def put(self, value: T, sdr: SparseSdr = None, step_size: float = 1.0):
+    def put(self, value: T, sdr: SparseSdr = None, avg_mass: float = None):
         if sdr is not None:
             # only for array: sliced update
             self.agg_value[sdr] += value
@@ -39,14 +42,19 @@ class MeanValue(Generic[T]):
             # full update: array or scalar
             self.agg_value += value
 
-        if self.step_by_avg_mass:
-            # only for array: update by average mass
-            self.n_steps += np.mean(value)
-        else:
-            # for array or scalar
-            self.n_steps += step_size
+        self.n_steps += 1.0
 
-    def get(self) -> T:
+        if self.track_avg_mass:
+            if avg_mass is None:
+                # only for array: update by average mass
+                self.avg_mass += np.mean(value)
+            else:
+                # for array or scalar
+                self.avg_mass += avg_mass
+
+    def get(self, with_avg_mass: bool = False) -> T:
+        if with_avg_mass:
+            return safe_divide(self.agg_value, self.avg_mass)
         return safe_divide(self.agg_value, self.n_steps)
 
     def decay(self):
@@ -54,6 +62,7 @@ class MeanValue(Generic[T]):
         # step to improve performance
         self.agg_value *= self.exp_decay
         self.n_steps *= self.exp_decay
+        self.avg_mass *= self.exp_decay
 
     def reset(self):
         if self.is_array:
@@ -62,6 +71,7 @@ class MeanValue(Generic[T]):
             self.agg_value = 0.
 
         self.n_steps = 0.
+        self.avg_mass = 0.
 
 
 class ScalarMeanValue:
