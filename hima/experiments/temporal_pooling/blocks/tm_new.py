@@ -10,7 +10,7 @@ import numpy as np
 
 from hima.common.config.base import TConfig
 from hima.common.sdr_encoders import SdrConcatenator
-from hima.common.sdrr import split_sdr_values
+from hima.common.sdrr import split_sdr_values, RateSdr
 from hima.experiments.temporal_pooling.graph.block import Block
 from hima.experiments.temporal_pooling.graph.global_vars import VARS_LEARN
 
@@ -20,13 +20,14 @@ CONTEXT = 'context.sdr'
 ACTIVE_CELLS = 'active_cells.sdr'
 PREDICTED_CELLS = 'predicted_cells.sdr'
 CORRECTLY_PREDICTED_CELLS = 'correctly_predicted_cells.sdr'
+PREDICTED_AND_ACTIVE_CELLS = 'predicted_and_active_cells.sdr'
 
 
 class NewTemporalMemoryBlock(Block):
     family = 'temporal_memory'
     supported_streams = {
         FEEDFORWARD, CONTEXT, STATE,
-        ACTIVE_CELLS, PREDICTED_CELLS, CORRECTLY_PREDICTED_CELLS
+        ACTIVE_CELLS, PREDICTED_CELLS, CORRECTLY_PREDICTED_CELLS, PREDICTED_AND_ACTIVE_CELLS
     }
 
     tm: Any | TConfig
@@ -43,15 +44,19 @@ class NewTemporalMemoryBlock(Block):
         self.tm = self.model.config.config_resolver.resolve(tm, config_type=dict)
         self.sdr_concatenator = None
 
+        self.register_stream(PREDICTED_AND_ACTIVE_CELLS)
+
     def fit_dimensions(self) -> bool:
         active_cells, state = self[ACTIVE_CELLS], self[STATE]
         predicted_cells = self[PREDICTED_CELLS]
         correctly_predicted_cells = self[CORRECTLY_PREDICTED_CELLS]
+        predicted_and_active_cells = self[PREDICTED_AND_ACTIVE_CELLS]
 
         if active_cells.valid_sds:
             state.set_sds(active_cells.sds)
             predicted_cells.set_sds(active_cells.sds)
             correctly_predicted_cells.set_sds(active_cells.sds)
+            predicted_and_active_cells.set_sds(active_cells.sds)
 
         return active_cells.valid_sds
 
@@ -100,7 +105,9 @@ class NewTemporalMemoryBlock(Block):
         learn = self.model.streams[VARS_LEARN].get()
         full_ff_sdr = self.prepare_input(use_ff=True, use_context=True, use_state=True)
 
+        # self.tm.modulation = 0.2
         output_sdr = self.tm.compute(full_ff_sdr, learn=learn)
+        # self.tm.modulation = 1.0
         self[ACTIVE_CELLS].set(output_sdr)
 
     def predict(self):
@@ -111,19 +118,41 @@ class NewTemporalMemoryBlock(Block):
         self[PREDICTED_CELLS].set(output_sdr)
 
     def set_predicted_cells(self):
-        pass
+        pred_sdr, _ = split_sdr_values(self[PREDICTED_CELLS].get())
+        if len(pred_sdr) == 0:
+            self[PREDICTED_AND_ACTIVE_CELLS].set(self[ACTIVE_CELLS].get())
+        else:
+            self[PREDICTED_AND_ACTIVE_CELLS].set(self[PREDICTED_CELLS].get())
 
     def union_predicted_cells(self):
-        pass
+        pred_sdr, pred_values = split_sdr_values(self[PREDICTED_CELLS].get())
+        act_sdr, act_values = split_sdr_values(self[ACTIVE_CELLS].get())
+
+        overlap_sdr = set(pred_sdr) & set(act_sdr)
+        act_mask = np.array([i for i, x in enumerate(act_sdr) if x not in overlap_sdr], dtype=int)
+        act_sdr = act_sdr[act_mask]
+        act_values = act_values[act_mask]
+
+        union_sdr = np.concatenate((pred_sdr, act_sdr))
+        union_values = np.concatenate((pred_values, act_values))
+        indices = np.argsort(union_sdr)
+        union_sdr = union_sdr[indices]
+        union_values = union_values[indices]
+
+        rate_sdr = RateSdr(union_sdr, union_values)
+        self[PREDICTED_AND_ACTIVE_CELLS].set(rate_sdr)
 
     def set_active_columns(self):
         pass
 
     def compare_with_prediction(self):
-        pred_sdr, _ = split_sdr_values(self[PREDICTED_CELLS].get())
-        act_sdr, _ = split_sdr_values(self[ACTIVE_CELLS].get())
+        pred_sdr, pred_values = split_sdr_values(self[PREDICTED_CELLS].get())
+        act_sdr, act_values = split_sdr_values(self[ACTIVE_CELLS].get())
 
-        overlap_sdr = list(set(pred_sdr) & set(act_sdr))
-        overlap_sdr = np.array(overlap_sdr, dtype=int, copy=False)
-        overlap_sdr.sort()
-        self[CORRECTLY_PREDICTED_CELLS].set(overlap_sdr)
+        overlap_sdr = set(pred_sdr) & set(act_sdr)
+        mask = np.array([i for i, x in enumerate(pred_sdr) if x in overlap_sdr], dtype=int)
+        pred_sdr = pred_sdr[mask]
+        pred_values = pred_values[mask]
+
+        rate_sdr = RateSdr(pred_sdr, pred_values)
+        self[CORRECTLY_PREDICTED_CELLS].set(rate_sdr)
