@@ -18,15 +18,16 @@ def softmax(x, beta=1.0):
 
 
 def normalize(x, default_values=None):
+    norm_x = x.copy()
     norm = x.sum(axis=-1)
     mask = norm == 0
 
     if default_values is None:
         default_values = np.ones_like(x)
 
-    x[mask] = default_values[mask]
-    norm[mask] = x[mask].sum(axis=-1)
-    return x / norm.reshape((-1, 1))
+    norm_x[mask] = default_values[mask]
+    norm[mask] = norm_x[mask].sum(axis=-1)
+    return norm_x / norm.reshape((-1, 1))
 
 
 def sample_categorical_variables(probs, rng: np.random.Generator):
