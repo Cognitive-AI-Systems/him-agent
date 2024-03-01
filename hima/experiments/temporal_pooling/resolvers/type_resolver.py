@@ -80,17 +80,20 @@ def _resolve_temporal_memory(type_tag: str):
 
 
 def _resolve_spatial_pooler(type_tag: str):
+    if type_tag == 'sp.layer':
+        from hima.experiments.temporal_pooling.stp.sp_layer import SpatialPooler
+        return SpatialPooler
+    if type_tag == 'sp.layer_mc':
+        from hima.experiments.temporal_pooling.stp.sp_layer_multicomp import SpatialPooler
+        return SpatialPooler
     if type_tag == 'sp.vectorized':
         from hima.experiments.temporal_pooling.stp.sp import SpatialPooler
-        return SpatialPooler
-    if type_tag == 'sp.float':
-        from hima.experiments.temporal_pooling.stp.sp_float import SpatialPooler
         return SpatialPooler
     if type_tag == 'sp.sdrr':
         from hima.experiments.temporal_pooling.stp.sp_rate import SpatialPooler
         return SpatialPooler
-    if type_tag == 'sp.layer':
-        from hima.experiments.temporal_pooling.stp.sp_layer import SpatialPooler
+    if type_tag == 'sp.float':
+        from hima.experiments.temporal_pooling.stp.sp_float import SpatialPooler
         return SpatialPooler
     if type_tag == 'sp.list':
         from hima.experiments.temporal_pooling.stp.sp_list import SpatialPooler
