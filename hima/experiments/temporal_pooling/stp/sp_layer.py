@@ -52,7 +52,6 @@ class SpatialPooler:
     rf: npt.NDArray[int]
     weights: npt.NDArray[float]
 
-    neurogenesis_countdown: RepeatingCountdown
     # newborn stage
     newborn_pruning_mode: SpNewbornPruningMode
     newborn_pruning_cycle: float
@@ -66,6 +65,14 @@ class SpatialPooler:
 
     initial_learning_rate: float
     learning_rate: float
+
+    # synaptogenesis
+    #   synaptogenesis score recalculation scheduler — defines the length of one cycle
+    synaptogenesis_countdown: RepeatingCountdown
+    #   tracks the number of synaptogenesis events in a cycle
+    synaptogenesis_cnt: int
+    #   synaptogenesis score is the willingness (~= probability) of a neuron to grow new synapses
+    synaptogenesis_score: npt.NDArray[float]
 
     # cache
     sparse_input: SparseSdr
@@ -106,7 +113,7 @@ class SpatialPooler:
             prune_grow_cycle: float,
             # additional optional params
             normalize_rates: bool = True, sample_winners: float | None = None,
-            connectable_ff_size: int = None,
+            connectable_ff_size: int = False,
             # rand_weights_ratio: 0.7, rand_weights_noise: 0.01,
             slow_trace_decay: float = 0.99, fast_trace_decay: float = 0.95,
     ):
@@ -141,7 +148,6 @@ class SpatialPooler:
         self.prune_grow_schedule = int(self.prune_grow_cycle / self.output_sds.sparsity)
         self.base_boosting_k = boosting_k
         self.boosting_k = self.base_boosting_k
-        self.neurogenesis_countdown = make_repeating_counter(self.newborn_pruning_schedule)
 
         self.target_rf_to_input_ratio = target_rf_to_input_ratio
         self.target_max_rf_sparsity = target_max_rf_sparsity
@@ -155,6 +161,8 @@ class SpatialPooler:
             self.initial_rf_sparsity = self.get_target_rf_sparsity()
 
         rf_size = int(self.initial_rf_sparsity * self.ff_size)
+        if not isinstance(connectable_ff_size, int):
+            connectable_ff_size = None
         set_size = isnone(connectable_ff_size, self.ff_size)
         rf_size = min(rf_size, set_size)
 
@@ -171,6 +179,10 @@ class SpatialPooler:
 
         if not self.is_newborn_phase:
             self.on_end_newborn_phase()
+
+        self.synaptogenesis_countdown = make_repeating_counter(self.newborn_pruning_schedule)
+        self.synaptogenesis_cnt = 0
+        self.synaptogenesis_score = np.zeros(self.output_size, dtype=float)
 
         self.sparse_input = []
         # use float not only to generalize to float-SDR, but also to eliminate
@@ -207,9 +219,6 @@ class SpatialPooler:
         )
         self.fast_output_trace.put(self.output_sds.sparsity)
 
-        self.neurogenesis_cnt = 0
-        self.neurogenesis_queue = np.zeros(self.output_size, dtype=float)
-
     def compute(self, input_sdr: AnySparseSdr, learn: bool = False) -> AnySparseSdr:
         """Compute the output SDR."""
         output_sdr, run_time = self._compute(input_sdr, learn)
@@ -219,18 +228,13 @@ class SpatialPooler:
     @timed
     def _compute(self, input_sdr: AnySparseSdr, learn: bool) -> AnySparseSdr:
         self.accept_input(input_sdr, learn=learn)
-        self.try_activate_neurogenesis(learn)
+        self.try_activate_synaptogenesis(learn)
 
         matched_input_activity = self.match_current_input()
         delta_potentials = (matched_input_activity * self.weights).sum(axis=1)
-        self.potentials += self.apply_boosting(delta_potentials)
-
-        avg_in_rate = safe_divide(self.dense_input[self.sparse_input].sum(), len(self.sparse_input))
-
-        self.potentials *= 1 - self.neurogenesis_queue
-        self.potentials += (
-                self.rng.random(self.output_size) * self.neurogenesis_queue * avg_in_rate
-        )
+        self.apply_noisy_potentiation(delta_potentials)
+        self.apply_boosting(delta_potentials)
+        self.potentials += delta_potentials
 
         self.select_winners()
         self.reinforce_winners(matched_input_activity, learn)
@@ -239,6 +243,29 @@ class SpatialPooler:
         self.accept_output(output_sdr, learn=learn)
 
         return output_sdr
+
+    def match_input(self, input_sdr: AnySparseSdr, learn: bool = False):
+        """Compute the output SDR."""
+        matched_input_activity, run_time = self._match_input(input_sdr, learn)
+        self.computation_speed.put(run_time)
+        return matched_input_activity
+
+    @timed
+    def _match_input(self, input_sdr: AnySparseSdr, learn: bool):
+        self.accept_input(input_sdr, learn=learn)
+        self.try_activate_synaptogenesis(learn)
+
+        matched_input_activity = self.match_current_input()
+        delta_potentials = (matched_input_activity * self.weights).sum(axis=1)
+        # NB: synaptogenesis-induced noisy potentiation is a matter of each individual compartment!
+        self.apply_noisy_potentiation(delta_potentials)
+        # NB: however, boosting is a neuron-level effect — thus, we don't apply it in a compartment
+
+        # NB2: potentials time-accumulation is a matter of neuron, not its compartments
+        # thus, we always override the potentials each time step
+        self.potentials[:] = delta_potentials
+
+        return matched_input_activity
 
     def accept_input(self, sdr: AnySparseSdr, *, learn: bool):
         """Accept new input and move to the next time step"""
@@ -271,11 +298,11 @@ class SpatialPooler:
             'rf': self.rf
         }
 
-    def try_activate_neurogenesis(self, learn):
+    def try_activate_synaptogenesis(self, learn):
         if not learn:
             return
 
-        is_now, self.neurogenesis_countdown = tick(self.neurogenesis_countdown)
+        is_now, self.synaptogenesis_countdown = tick(self.synaptogenesis_countdown)
         if not is_now:
             return
 
@@ -294,8 +321,22 @@ class SpatialPooler:
             # boosting
             boosting_alpha = boosting(relative_rate=self.output_relative_rate, k=self.boosting_k)
             # FIXME: normalize boosting alpha over neurons
-            overlaps = overlaps * boosting_alpha
-        return overlaps
+            overlaps *= boosting_alpha
+
+    def apply_noisy_potentiation(self, potentials):
+        """
+        Apply random noise to the neurons' potentials. Mutates the input array.
+
+        It loosely approximates non-simulated weak connections. We treat neurons that
+        are more efficient in average (hence, less synaptogenesis score) to have less
+        noise mass, while in opposite case this mass is bigger.
+        """
+        avg_in_rate = safe_divide(self.dense_input[self.sparse_input].sum(), len(self.sparse_input))
+
+        potentials *= 1 - self.synaptogenesis_score
+        potentials += (
+                self.rng.random(self.output_size) * self.synaptogenesis_score * avg_in_rate
+        )
 
     def _select_winners(self):
         n_winners = self.output_sds.active_size
@@ -338,9 +379,18 @@ class SpatialPooler:
                     cast(float, self.potentials[self.strongest_winner])
                 )
 
+    def accept_winners(
+            self, winners: SparseSdr,
+            winners_value: float | npt.NDArray[float], strongest_winner: int
+    ):
+        self.winners = winners
+        self.winners_value = winners_value
+        self.strongest_winner = strongest_winner
+
     def reinforce_winners(self, matched_input_activity, learn: bool):
         if not learn:
             return
+
         self.stdp(self.winners, matched_input_activity[self.winners])
         if not self.is_newborn_phase:
             self.try_grow_synapses_to_input(self.winners)
@@ -498,8 +548,7 @@ class SpatialPooler:
         # NB: usually we work in log-space => log_ prefix is mostly omit for vars
         self.health_check()
 
-        # self.rng.binomial(1, p=self.neurogenesis_queue)
-        self.neurogenesis_queue[:] = 0.
+        self.synaptogenesis_score[:] = 0.
         rnd_cnt = 0
 
         # TODO: optimize thresholds and power scaling;
@@ -533,12 +582,12 @@ class SpatialPooler:
             f'{self.output_entropy():.3f}'
             f' | {self.recognition_strength:.1f}'
             f' | {self.health_check_results["avg(rfe_out)"]:.3f}'
-            f' | {self.neurogenesis_cnt}'
+            f' | {self.synaptogenesis_cnt}'
             f' | {rnd_cnt}'
-            f' | {np.sum(self.neurogenesis_queue):.2f}'
+            f' | {np.sum(self.synaptogenesis_score):.2f}'
         )
 
-        self.neurogenesis_cnt = 0
+        self.synaptogenesis_cnt = 0
         self.decay_stat_trackers()
 
     def apply_synaptogenesis_to_metric(
@@ -552,23 +601,19 @@ class SpatialPooler:
 
         neurons = np.flatnonzero(probs > 1e-3)
         cnt = 0
-        # if apply_random_synaptogenesis:
-        #     sampled_indices = neurons[self.rng.random(neurons.size) < probs[neurons]]
-        #     self.try_grow_synapses_to_input(sampled_indices)
-        #     cnt = sampled_indices.size
         if apply_random_synaptogenesis:
             self.rand_weights[neurons] = np.maximum(
                 self.rand_weights[neurons], probs[neurons]
             )
 
-        self.neurogenesis_queue[neurons] = np.maximum(
-            self.neurogenesis_queue[neurons], probs[neurons]
+        self.synaptogenesis_score[neurons] = np.maximum(
+            self.synaptogenesis_score[neurons], probs[neurons]
         )
         return cnt
 
     def try_grow_synapses_to_input(self, neurons: SparseSdr):
         sampled_neurons = neurons[
-            self.rng.random(neurons.size) < self.neurogenesis_queue[neurons]
+            self.rng.random(neurons.size) < self.synaptogenesis_score[neurons]
         ]
         if sampled_neurons.size == 0:
             return
@@ -589,8 +634,8 @@ class SpatialPooler:
             return
 
         neuron, syn = found
-        self.neurogenesis_queue[neuron] = 0.
-        self.neurogenesis_cnt += 1
+        self.synaptogenesis_score[neuron] = 0.
+        self.synaptogenesis_cnt += 1
 
         to_change_ix = np.argmin(self.weights[neuron])
         self.assign_new_synapses(neuron, to_change_ix, syn)
@@ -746,7 +791,7 @@ class SpatialPooler:
 
     def on_end_newborn_phase(self):
         self.boosting_k = 0.
-        self.neurogenesis_countdown = make_repeating_counter(self.prune_grow_schedule)
+        self.synaptogenesis_countdown = make_repeating_counter(self.prune_grow_schedule)
         print(f'Become adult: {self._state_str()}')
 
     def get_active_rf(self, weights):
