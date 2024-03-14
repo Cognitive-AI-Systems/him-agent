@@ -23,7 +23,7 @@ CORRECTLY_PREDICTED_CELLS = 'correctly_predicted_cells.sdr'
 PREDICTED_AND_ACTIVE_CELLS = 'predicted_and_active_cells.sdr'
 
 
-class NewTemporalMemoryBlock(Block):
+class SpatialTemporalMemoryBlock(Block):
     family = 'temporal_memory'
     supported_streams = {
         FEEDFORWARD, CONTEXT, STATE,
