@@ -86,4 +86,5 @@ def split_sdr_values(sdr: AnySparseSdr) -> tuple[SparseSdr, float | npt.NDArray[
     """Split SDR or Rate SDR into SDR and its rates."""
     if isinstance(sdr, RateSdr):
         return sdr.sdr, sdr.values
-    return sdr, 1.0
+
+    return sdr, np.ones(len(sdr), dtype=float)
