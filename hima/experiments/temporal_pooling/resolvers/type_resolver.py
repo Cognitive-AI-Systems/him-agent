@@ -105,6 +105,9 @@ def _resolve_spatial_pooler(type_tag: str):
     if type_tag == 'sp.htm':
         from hima.modules.htm.spatial_pooler import SpatialPooler
         return SpatialPooler
+    if type_tag == 'sp.layer_bckp':
+        from hima.experiments.temporal_pooling.stp.sp_layer_backup2 import SpatialPooler
+        return SpatialPooler
 
 
 def _resolve_spatial_temporal_pooler(type_tag: str):
