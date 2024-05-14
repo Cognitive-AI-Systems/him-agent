@@ -994,8 +994,9 @@ class DHTM(Layer):
             cells_activity_lr: float = 0.1,
             use_backward_messages: bool = False,
             posterior_noise: float = EPS,
-            noise_gamma: float = 0.7,
-            apply_noise: bool = False,
+            apply_noise: (bool, bool) = (False, False),
+            noise_gamma: (float, float) = (0.0, 0.0),
+            noise_scale: (float, float) = (1.0, 1.0),
             seed: int = None,
             visualization_server=(HOST, PORT),
             visualize=True
@@ -1026,6 +1027,7 @@ class DHTM(Layer):
         self.posterior_noise = posterior_noise
         self.noise_gamma = noise_gamma
         self.apply_noise = apply_noise
+        self.noise_scale = noise_scale
 
         self.cells_per_column = cells_per_column
         self.n_hidden_states = cells_per_column * n_obs_states
@@ -1296,11 +1298,22 @@ class DHTM(Layer):
         self.backward_messages_buffer = self.backward_messages_buffer[::-1]
 
     def _update_segments(self):
-        if self.apply_noise and self.use_backward_messages:
-            noise_level_forward = self._get_noise_level(self.surprise_forward_buffer)
-            noise_level_backward = self._get_noise_level(self.surprise_backward_buffer[::-1])
+        if self.apply_noise[0]:
+            noise_level_forward = self._get_noise_level(
+                self.surprise_forward_buffer,
+                self.noise_scale[0],
+                self.noise_gamma[0]
+            )
         else:
             noise_level_forward = None
+
+        if self.apply_noise[1] and self.use_backward_messages:
+            noise_level_backward = self._get_noise_level(
+                    self.surprise_backward_buffer[::-1],
+                    self.noise_scale[1],
+                    self.noise_gamma[1]
+                )
+        else:
             noise_level_backward = None
 
         self.internal_messages = self.initial_forward_messages.copy()
@@ -1318,20 +1331,30 @@ class DHTM(Layer):
                     self.observation_messages = self.observation_messages_buffer[t].copy()
                     self.internal_messages, obs_factor = self._get_posterior(return_obs_factor=True)
 
-                    if self.apply_noise:
+                    if self.apply_noise[0]:
+                        noise_level_fwd = np.repeat(
+                            noise_level_forward[t],
+                            self.n_hidden_vars_per_obs_var
+                        )
                         internal_messages = self._apply_noise(
                             self.internal_messages.reshape(self.n_hidden_vars, -1),
                             obs_factor.reshape(self.n_hidden_vars, -1) / self.cells_per_column,
-                            noise_level_forward[t]
-                        ).flatten()
-
-                        backward_messages = self._apply_noise(
-                            self.backward_messages_buffer[t].reshape(self.n_hidden_vars, -1),
-                            obs_factor.reshape(self.n_hidden_vars, -1) / self.cells_per_column,
-                            noise_level_backward[t]
+                            noise_level_fwd
                         ).flatten()
                     else:
                         internal_messages = self.internal_messages
+
+                    if self.apply_noise[1]:
+                        noise_level_bwd = np.repeat(
+                            noise_level_backward[t],
+                            self.n_hidden_vars_per_obs_var
+                        )
+                        backward_messages = self._apply_noise(
+                            self.backward_messages_buffer[t].reshape(self.n_hidden_vars, -1),
+                            obs_factor.reshape(self.n_hidden_vars, -1) / self.cells_per_column,
+                            noise_level_bwd
+                        ).flatten()
+                    else:
                         backward_messages = self.backward_messages_buffer[t]
                 else:
                     # we don't have an observation for initial backward step
@@ -1463,7 +1486,7 @@ class DHTM(Layer):
 
         return np.concatenate([cells_for_empty_vars, cells_in_columns])
 
-    def _get_noise_level(self, surprise):
+    def _get_noise_level(self, surprise, noise_scale=1, noise_gamma=0):
         """
             Returns noise level for each step and each observation variable
         """
@@ -1472,11 +1495,11 @@ class DHTM(Layer):
         noise_level.append(x.copy())
         T = len(surprise)
         for s in surprise[::-1]:
-            x += s/(s+1)
+            x += noise_scale * s/(noise_scale * s+1)
             noise_level.append(
                 np.clip(x.copy(), 0, 1)
             )
-            x *= self.noise_gamma
+            x *= noise_gamma
         return noise_level[::-1]
 
     def _apply_noise(self, distribution, noise, noise_level):
@@ -1485,7 +1508,7 @@ class DHTM(Layer):
             noise (n_vars, n_states): categorical distribution of noise
             noise_level (n_vars,): noise level per variable
         """
-        noised_distribution = (1 - noise_level) * distribution + noise_level * noise
+        noised_distribution = (1 - noise_level[:, None]) * distribution + noise_level[:, None] * noise
         noised_distribution = normalize(noised_distribution)
         return noised_distribution
 
