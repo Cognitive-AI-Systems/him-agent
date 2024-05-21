@@ -101,22 +101,8 @@ class MnistDataset:
 def _load_dataset(
         seed: int, ds_name: str, test_size: int | float = 10_000, grayscale: bool = True
 ):
-    from sklearn.datasets import fetch_openml
-    from sklearn.model_selection import train_test_split
-
-    supported_datasets = {'mnist': 'mnist_784', 'cifar': 'cifar_10'}
-    images, targets = fetch_openml(
-        supported_datasets[ds_name], version=1, return_X_y=True, as_frame=False,
-        parser='auto'
-    )
-
     # normalize the images [0, 255] -> [0, 1]
     normalizer = 255.0
-    images = images.astype(float) / normalizer
-    if grayscale and ds_name == 'cifar':
-        # convert to grayscale
-        print('CONVERTING CIFAR TO GRAYSCALE')
-        images = images[:, :1024] * 0.30 + images[:, 1024:2048] * 0.59 + images[:, 2048:] * 0.11
 
     # NB: to get sdr for rate sdrs
     if ds_name == 'mnist':
@@ -124,10 +110,46 @@ def _load_dataset(
     else:
         threshold = 0.15
 
-    targets = targets.astype(int)
+    from pathlib import Path
+    cache_path = Path(f'~/data/_cache/{ds_name}{"_gs" if grayscale else ""}.pkl')
+    cache_path = cache_path.expanduser()
+
+    if cache_path.exists():
+        import pickle
+        with cache_path.open('rb') as f:
+            ds = pickle.load(f)
+            images, targets = ds['images'], ds['targets']
+    else:
+        from sklearn.datasets import fetch_openml
+
+        supported_datasets = {'mnist': 'mnist_784', 'cifar': 'cifar_10'}
+        images, targets = fetch_openml(
+            supported_datasets[ds_name], version=1, return_X_y=True, as_frame=False,
+            parser='auto'
+        )
+
+        images = images.astype(float) / normalizer
+        if grayscale and ds_name == 'cifar':
+            # convert to grayscale
+            print('CONVERTING CIFAR TO GRAYSCALE')
+            images = images[:, :1024] * 0.30 + images[:, 1024:2048] * 0.59 + images[:, 2048:] * 0.11
+
+        targets = targets.astype(int)
+        import pickle
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        with cache_path.open('wb') as f:
+            pickle.dump({'images': images, 'targets': targets}, f)
+
     print(f'{ds_name} LOADED images: {images.shape} | targets: {targets.shape}')
 
+    from sklearn.model_selection import train_test_split
     train_images, test_images, train_targets, test_targets = train_test_split(
         images, targets, random_state=seed, test_size=test_size
     )
+
+    # NB: remove after debug session
+    n_trains, n_tests = 15_000, 2_500
+    train_images, train_targets = train_images[:n_trains], train_targets[:n_trains]
+    test_images, test_targets = test_images[:n_tests], test_targets[:n_tests]
+
     return normalizer, threshold, (train_images, train_targets), (test_images, test_targets)
