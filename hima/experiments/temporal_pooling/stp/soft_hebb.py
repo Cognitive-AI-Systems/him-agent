@@ -14,10 +14,11 @@ from hima.common.sds import Sds
 from hima.common.timer import timed
 from hima.common.utils import softmax
 from hima.experiments.temporal_pooling.stats.mean_value import MeanValue, LearningRateParam
+from hima.experiments.temporal_pooling.stats.metrics import entropy
 
 
 class SoftHebbLayer:
-    """A competitive SoftHebb network implementation."""
+    """A competitive SoftHebb network implementation. Near-exact implementation."""
     rng: Generator
 
     # input
@@ -64,14 +65,22 @@ class SoftHebbLayer:
         req_radius = init_radius
         init_std = req_radius * np.sqrt(np.pi / 2 / self.ff_size)
         self.weights = self.rng.normal(loc=0.0, scale=init_std, size=shape)
+        self.radius = self.get_radius()
 
         self.beta = beta
         self.threshold = threshold
         self.cnt = 0
-        print(f'init_std: {init_std:.3f} | {self.avg_weight_norm:.3f}')
+        print(f'init_std: {init_std:.3f} | {self.avg_radius:.3f}')
 
-        slow_lr = LearningRateParam(window=400_000)
+        slow_lr = LearningRateParam(window=40_000)
+        fast_lr = LearningRateParam(window=10_000)
         self.computation_speed = MeanValue(lr=slow_lr)
+        self.slow_output_trace = MeanValue(
+            size=self.output_size, lr=slow_lr, initial_value=self.output_sds.sparsity
+        )
+        self.slow_output_sdr_size_trace = MeanValue(
+            lr=fast_lr, initial_value=self.output_sds.active_size
+        )
 
     def compute(self, input_sdr: AnySparseSdr, learn: bool = False) -> AnySparseSdr:
         """Compute the output SDR."""
@@ -92,37 +101,45 @@ class SoftHebbLayer:
         thr = self.threshold
         sdr = np.flatnonzero(y > thr)
         values = y[sdr]
-        v_sum = values.sum()
-        if v_sum > 1e-12:
-            values /= v_sum
-        output_sdr = RateSdr(sdr, values)
+        output_sdr = RateSdr(sdr, values / (values.sum() + 1e-30))
+        self.accept_output(output_sdr, learn=learn)
 
         if not learn:
             return output_sdr
 
+        _lr = lr * self.relative_radius
+        _lr = np.expand_dims(_lr, -1)
         _u = np.expand_dims(u, -1)
         _x = np.expand_dims(x, 0)
         _y = np.expand_dims(y, -1)
 
-        r = np.sqrt(np.sum(w ** 2, axis=-1))
-        _lr = lr * np.abs(np.log2(np.maximum(r, 0.001)))
-        _lr = np.expand_dims(_lr, -1)
         d_weights = _y[sdr] * (_x - w[sdr] * _u[sdr])
         d_weights /= np.abs(d_weights).max() + 1e-30
         self.weights[sdr, :] += _lr[sdr] * d_weights
+        self.radius[sdr] = self.get_radius(sdr)
 
         self.cnt += 1
         if self.cnt % 1000 == 0:
             print(
-                f'{self.avg_weight_norm:.5f}'
-                f'| {y[y<=thr].max():.3f}  {y.max():.3f} |  {y[sdr].sum():.3f}    {y[sdr].size}'
+                f'{self.avg_radius:.5f}  {self.output_entropy():.3f} {self.output_active_size:.1f}'
+                f'| {y[y<=thr].max():.3f}  {values.max():.3f}'
+                f'| {values.sum():.3f}  {values.size}'
             )
 
         return output_sdr
 
+    def get_radius(self, ixs: npt.NDArray[int] = None) -> npt.NDArray[float]:
+        if ixs is None:
+            return np.sqrt(np.sum(self.weights ** 2, axis=-1))
+        return np.sqrt(np.sum(self.weights[ixs] ** 2, axis=-1))
+
     @property
-    def avg_weight_norm(self):
-        return np.sqrt((self.weights ** 2).sum(-1)).mean()
+    def relative_radius(self):
+        return np.abs(np.log2(np.maximum(self.radius, 0.001)))
+
+    @property
+    def avg_radius(self):
+        return self.radius.mean()
 
     def accept_input(self, sdr: AnySparseSdr, *, learn: bool):
         """Accept new input and move to the next time step"""
@@ -143,6 +160,16 @@ class SoftHebbLayer:
         self.sparse_input = sdr
         self.dense_input[self.sparse_input] = value
 
+    def accept_output(self, sdr: AnySparseSdr, *, learn: bool):
+        sdr, value = split_sdr_values(sdr)
+
+        if not learn or sdr.shape[0] == 0:
+            return
+
+        # update winners activation stats
+        self.slow_output_trace.put(value, sdr)
+        self.slow_output_sdr_size_trace.put(len(sdr))
+
     @property
     def ff_size(self):
         return self.feedforward_sds.size
@@ -152,5 +179,12 @@ class SoftHebbLayer:
         return self.output_sds.size
 
     @property
-    def is_newborn_phase(self):
-        return False
+    def output_rate(self):
+        return self.slow_output_trace.get()
+
+    @property
+    def output_active_size(self):
+        return self.slow_output_sdr_size_trace.get()
+
+    def output_entropy(self):
+        return entropy(self.output_rate)
