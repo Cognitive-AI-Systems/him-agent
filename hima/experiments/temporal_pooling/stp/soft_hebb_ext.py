@@ -20,7 +20,15 @@ from hima.experiments.temporal_pooling.stats.metrics import entropy
 
 class SoftHebbLayer:
     """
-    A competitive SoftHebb network implementation.
+    A competitive SoftHebb network implementation with several modifications:
+        - adaptive softmax beta. Such that the K most active neurons (=output active size)
+            should make ~[minM, maxM] of the total mass. While the actual active size
+            will be ~2-3 times larger, however it still indirectly/softly defines sparsity.
+        - adaptive threshold. It is adjusted to keep the total output mass close to 1.
+        - adaptive learning rate. Since learning rule forces neuron's weights norm to 1,
+            LR decays to 0 as the norm approaches 1. TODO: set clipping rule as in KrotovExt impl.
+        - TODO: remove unnormalized delta weights.
+
     """
     rng: Generator
 
@@ -69,10 +77,9 @@ class SoftHebbLayer:
         shape = (self.output_size, self.ff_size)
         req_radius = init_radius
         init_std = req_radius * np.sqrt(np.pi / 2 / self.ff_size)
-        self.weights = self.rng.normal(loc=0.0, scale=init_std, size=shape)
-        self.mask = self.rng.binomial(1, 0.65, size=shape)
-        self.mask = None
+        self.weights = self.rng.normal(loc=0.001, scale=init_std, size=shape)
         self.radius = self.get_radius()
+        self.relative_radius = self.get_relative_radius()
 
         self.beta = 10.0
         self.beta_lr = beta_lr
@@ -107,8 +114,9 @@ class SoftHebbLayer:
 
         x, w, b, t = self.dense_input, self.weights, self.biases, self.threshold
         u = w @ x
-        q = -np.log(self.avg_radius)
+        q = -self.relative_radius
         y = softmax(u + q * b, beta=self.beta)
+        # y = softmax(u, beta=self.beta)
 
         loops, sdr, values, mass = get_important(y, t, self.min_mass)
         output_sdr = RateSdr(sdr, values / (mass + 1e-30))
@@ -126,18 +134,18 @@ class SoftHebbLayer:
         _lr = np.expand_dims(lr, -1)
 
         d_weights = _y[sdr] * (_x - w[sdr] * _u[sdr])
-        # d_weights /= np.abs(d_weights).max() + 1e-30
+        d_weights /= np.abs(d_weights).max() + 1e-30
         self.weights[sdr, :] += _lr[sdr] * d_weights
         self.radius[sdr] = self.get_radius(sdr)
+        self.relative_radius[sdr] = self.get_relative_radius(sdr)
 
         self.biases = np.log(self.output_rate)
 
         beta_lr = self.beta_lr
-        sorted_values = np.sort(values)
-        ac_size = self.output_sds.active_size
-        active_mass = sorted_values[-ac_size:].sum()
+        top_k = min(self.output_sds.active_size, len(values))
+        active_mass = values[np.argpartition(values, -top_k)[-top_k:]].sum()
 
-        if len(sdr) < ac_size:
+        if len(sdr) < top_k:
             d_beta = -0.02
         elif active_mass < self.min_active_mass or active_mass > self.min_mass:
             target_mass = (self.min_active_mass + self.min_mass) / 2
@@ -159,17 +167,23 @@ class SoftHebbLayer:
 
         self.loops += loops
         self.cnt += 1
-        if self.cnt % 1000 == 0:
+        if self.cnt % 5000 == 0:
             low_y = y[y <= t]
             low_mx = 0. if low_y.size == 0 else low_y.max()
             print(
                 f'{self.avg_radius:.3f} {self.output_entropy():.3f} {self.output_active_size:.1f}'
                 f'| {self.beta:.1f} {self.threshold:.4f}'
                 f'| {self.biases.mean():.3f} [{self.biases.min():.3f}; {self.biases.max():.3f}]'
+                f'| {self.weights.mean():.3f}: {self.weights.min():.3f}  {self.weights.max():.3f}'
                 f'| {low_mx:.4f}  {y.max():.3f}'
                 f'| {active_mass:.3f} {values.sum():.3f}  {sdr.size}'
                 f'| {self.loops/self.cnt:.3f}'
             )
+        # if self.cnt % 100000 == 0:
+        #     import seaborn as sns
+        #     from matplotlib import pyplot as plt
+        #     sns.histplot(self.weights.flatten())
+        #     plt.show()
 
         return output_sdr
 
@@ -181,9 +195,12 @@ class SoftHebbLayer:
         w = self.weights[ixs]
         return np.sqrt(np.sum(w ** 2, axis=-1))
 
-    @property
-    def relative_radius(self):
-        return np.abs(np.log2(np.maximum(self.radius, 0.001)))
+    def get_relative_radius(self, ixs: npt.NDArray[int] = None) -> npt.NDArray[float]:
+        r = self.radius if ixs is None else self.radius[ixs]
+        return np.clip(
+            np.abs(np.log2(np.maximum(r, 0.001))),
+            0.05, 4.0
+        )
 
     @property
     def avg_radius(self):
