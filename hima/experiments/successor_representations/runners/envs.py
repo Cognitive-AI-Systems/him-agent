@@ -151,11 +151,7 @@ class AnimalAIWrapper(BaseEnvironment):
 
 class GridWorldWrapper(BaseEnvironment):
     def __init__(self, conf, setup):
-        if 'start_position' in conf:
-            self.start_position = conf.pop('start_position')
-        else:
-            self.start_position = (None, None)
-
+        self.start_position = (None, None)
         self.conf = conf
         self.environment = self._start_env(setup)
         self.n_colors = self.environment.n_colors
@@ -256,10 +252,13 @@ class GridWorldWrapper(BaseEnvironment):
         config = read_config(
             self._get_setup_path(setup)
         )
+        if 'start_position' in config:
+            self.start_position = config['start_position']
+        else:
+            self.start_position = (None, None)
 
         env = GridWorld(
                 room=np.array(config['room']),
-                default_reward=config['default_reward'],
                 **self.conf
         )
 
