@@ -28,7 +28,6 @@ class SoftHebbLayer:
     dense_input: DenseSdr
 
     # potentiation and learning
-    potentials: npt.NDArray[float]
     learning_rate: float
 
     # output
@@ -59,7 +58,6 @@ class SoftHebbLayer:
         self.output_sds = Sds.make(output_sds)
         self.output_mode = OutputMode.RATE
 
-        self.potentials = np.zeros(self.output_size, dtype=float)
         self.learning_rate = learning_rate
 
         shape = (self.output_size, self.ff_size)
@@ -146,17 +144,9 @@ class SoftHebbLayer:
     def accept_input(self, sdr: AnySparseSdr, *, learn: bool):
         """Accept new input and move to the next time step"""
         sdr, value = split_sdr_values(sdr)
-        self.is_empty_input = len(sdr) == 0
-
-        if not self.is_empty_input:
-            l2_value = np.sqrt(np.sum(value**2))
-            if l2_value > 1e-12:
-                value /= l2_value
 
         # forget prev SDR
         self.dense_input[self.sparse_input] = 0.
-        # reset potential
-        self.potentials.fill(0.)
 
         # set new SDR
         self.sparse_input = sdr
