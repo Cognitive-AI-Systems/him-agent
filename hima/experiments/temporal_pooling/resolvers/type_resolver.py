@@ -117,6 +117,9 @@ def _resolve_spatial_pooler(type_tag: str):
     if type_tag == 'sp.krotov_ext':
         from hima.experiments.temporal_pooling.stp.krotov_ext import KrotovLayer
         return KrotovLayer
+    if type_tag == 'sp.se':
+        from hima.experiments.temporal_pooling.stp.se import SpatialEncoderLayer
+        return SpatialEncoderLayer
     if type_tag == 'sp.layer_bckp':
         from hima.experiments.temporal_pooling.stp.sp_layer_backup2 import SpatialPooler
         return SpatialPooler
