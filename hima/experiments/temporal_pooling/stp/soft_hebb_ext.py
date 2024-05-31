@@ -120,7 +120,7 @@ class SoftHebbLayer:
         output_sdr = RateSdr(sdr, values / (mass + 1e-30))
         self.accept_output(output_sdr, learn=learn)
 
-        if not learn:
+        if not learn or sdr.size == 0:
             return output_sdr
 
         lr = self.learning_rate
