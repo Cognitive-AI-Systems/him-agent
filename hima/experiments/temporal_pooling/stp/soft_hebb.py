@@ -8,8 +8,7 @@ import numpy as np
 import numpy.typing as npt
 from numpy.random import Generator
 
-from hima.common.sdr import SparseSdr, DenseSdr
-from hima.common.sdrr import RateSdr, AnySparseSdr, OutputMode, split_sdr_values
+from hima.common.sdr import SparseSdr, DenseSdr, RateSdr, AnySparseSdr, OutputMode, split_sdr_values
 from hima.common.sds import Sds
 from hima.common.timer import timed
 from hima.common.utils import softmax
@@ -46,15 +45,10 @@ class SoftHebbLayer:
             **kwargs
     ):
         print(f'kwargs: {kwargs}')
-
         self.rng = np.random.default_rng(seed)
-        self.comp_name = None
 
         self.feedforward_sds = Sds.make(feedforward_sds)
-
         self.sparse_input = np.empty(0, dtype=int)
-        # use float not only to generalize to Rate SDR, but also to eliminate
-        # inevitable int-to-float converting when we multiply it by weights
         self.dense_input = np.zeros(self.ff_size, dtype=float)
         self.is_empty_input = True
 
@@ -66,7 +60,7 @@ class SoftHebbLayer:
 
         shape = (self.output_size, self.ff_size)
         init_std = get_normal_std(init_radius, self.ff_size, self.lebesgue_p)
-        self.weights = self.rng.normal(loc=0.0, scale=init_std, size=shape)
+        self.weights = self.rng.normal(loc=0.001, scale=init_std, size=shape)
         self.radius = self.get_radius()
 
         self.beta = beta

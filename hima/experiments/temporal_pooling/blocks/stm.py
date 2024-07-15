@@ -10,7 +10,7 @@ import numpy as np
 
 from hima.common.config.base import TConfig
 from hima.common.sdr_encoders import SdrConcatenator
-from hima.common.sdrr import split_sdr_values, RateSdr
+from hima.common.sdr import RateSdr, split_sdr_values
 from hima.experiments.temporal_pooling.graph.block import Block
 from hima.experiments.temporal_pooling.graph.global_vars import VARS_LEARN
 
