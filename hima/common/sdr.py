@@ -126,9 +126,15 @@ class OutputMode(Enum):
     RATE = auto()
 
 
-def split_sdr_values(sdr: AnySparseSdr) -> tuple[SparseSdr, float | npt.NDArray[float]]:
+def unwrap_as_rate_sdr(sdr: AnySparseSdr) -> tuple[SparseSdr, float | npt.NDArray[float]]:
     """Split SDR or Rate SDR into SDR and its rates."""
     if isinstance(sdr, RateSdr):
         return sdr.sdr, sdr.values
-
     return sdr, np.ones(len(sdr), dtype=float)
+
+
+def wrap_as_rate_sdr(sdr: AnySparseSdr) -> RateSdr:
+    """Wrap SDR into Rate SDR."""
+    if isinstance(sdr, RateSdr):
+        return sdr
+    return RateSdr(sdr)
