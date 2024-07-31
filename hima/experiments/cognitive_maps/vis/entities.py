@@ -342,15 +342,15 @@ class TransitionGraph:
             sprites: tuple,
             node_size: int,
             speed: int,
-            decay: float = 0.9,
+            speed_decay: float = 0.9,
             dilation: float = 1.5,
             rep_factor: float = 2,
-            noise: float = 0
+            rep_decay: float = 1.0,
+            noise: float = 0,
+            noise_decay: float = 0.99
     ):
         self.node_size = node_size
         self.dilation = dilation
-        self.rep_factor = rep_factor
-        self.noise = noise
         self.sprites = sprites
         self.canvas = Surface(canvas_size)
         self.canvas.fill(COLORS['bg'])
@@ -358,9 +358,19 @@ class TransitionGraph:
         self.bgd.fill(COLORS['bg'])
 
         self.center = (canvas_size[0]//2, canvas_size[1]//2)
+
         self.speed = speed
         self.init_speed = speed
-        self.decay = decay
+        self.speed_decay = speed_decay
+
+        self.rep_factor = rep_factor
+        self.init_rep_factor = rep_factor
+        self.rep_decay = rep_decay
+
+        self.noise = noise
+        self.init_noise = noise
+        self.noise_decay = noise_decay
+
         self.safe_margin = (speed**2 + speed**2)**0.5
         self.last_pos = self.center
 
@@ -374,6 +384,9 @@ class TransitionGraph:
         event_type = event[0]
         if event_type == 'reinforce_con':
             self.speed = self.init_speed
+            self.noise = self.init_noise
+            self.rep_factor = self.init_rep_factor
+
             prev_action, prev_state, state = event[1:]
 
             node1 = f'{prev_state}'
@@ -409,6 +422,19 @@ class TransitionGraph:
                     }
                 self.last_pos = self.vertices[node]['vis'].rect.center
             self.vertices[node2]['edges'].add(edge)
+        elif event_type == 'remove_con':
+            self.speed = self.init_speed
+            self.noise = self.init_noise
+            self.rep_factor = self.init_rep_factor
+
+            prev_action, prev_state, states = event[1:]
+            edges = [f'{prev_state}_{x}' for x in states]
+            for edge in edges:
+                actions = self.edges[edge]['actions']
+                actions[ACTIONS[prev_action]] -= 1
+                if sum(actions.values()) == 0:
+                    self.vertices[self.edges[edge]['node2']]['edges'].remove(edge)
+                    self.edges.pop(edge)
 
     def update(self):
         self.canvas.blit(self.bgd, (0, 0))
@@ -425,11 +451,14 @@ class TransitionGraph:
                 end_pos
             )
 
+        mass_center = [0, 0]
         # update node positions
         for node in self.vertices.values():
             # total attraction
             att_direct = [0.0, 0.0]
             start_pos = node['vis'].rect.center
+            mass_center[0] += start_pos[0]
+            mass_center[1] += start_pos[1]
             for edge in node['edges']:
                 edge = self.edges[edge]
                 end_pos = self.vertices[edge['node1']]['vis'].rect.center
@@ -439,6 +468,11 @@ class TransitionGraph:
                     att_direct[0] += delta[0]
                     att_direct[1] += delta[1]
 
+            att_direct = (
+                int(round(self.speed * np.sign(att_direct[0]))),
+                int(round(self.speed * np.sign(att_direct[1])))
+            )
+
             # total repulsion
             rep_direct = [0.0, 0.0]
             for verx in self.vertices.values():
@@ -446,8 +480,13 @@ class TransitionGraph:
                 delta = (end_pos[0] - start_pos[0], end_pos[1] - start_pos[1])
                 distance = (delta[0]**2 + delta[1]**2) ** 0.5
                 if distance < verx['vis'].radius:
-                    rep_direct[0] -= np.sign(delta[0]) * self.rep_factor / (distance + EPS)
-                    rep_direct[1] -= np.sign(delta[1]) * self.rep_factor / (distance + EPS)
+                    rep_direct[0] -= np.sign(delta[0]) * (self.init_rep_factor - self.rep_factor)
+                    rep_direct[1] -= np.sign(delta[1]) * (self.init_rep_factor - self.rep_factor)
+
+            rep_direct = (
+                int(round(self.speed * np.sign(rep_direct[0]))),
+                int(round(self.speed * np.sign(rep_direct[1])))
+            )
 
             total_direct = (att_direct[0] + rep_direct[0], att_direct[1] + rep_direct[1])
             noise = self.noise * self.node_size
@@ -461,10 +500,24 @@ class TransitionGraph:
             )
             node['shift'] = shift
 
-        for node in self.vertices.values():
-            node['vis'].rect.move_ip(node['shift'])
+        if len(self.vertices) > 0:
+            mass_center[0] /= len(self.vertices)
+            mass_center[1] /= len(self.vertices)
 
-        self.speed *= self.decay
+        compensation = (
+            int(round(self.speed * np.sign(self.center[0] - mass_center[0]))),
+            int(round(self.speed * np.sign(self.center[1] - mass_center[1])))
+        )
+        for node in self.vertices.values():
+            shift = (
+                node['shift'][0] + compensation[0],
+                node['shift'][1] + compensation[1]
+            )
+            node['vis'].rect.move_ip(shift)
+
+        self.speed *= self.speed_decay
+        self.noise *= self.noise_decay
+        self.rep_factor *= self.rep_decay
 
         self.main_group.draw(self.canvas)
         self.main_group.update()
