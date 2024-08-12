@@ -13,7 +13,7 @@ from hima.common.sds import Sds
 from hima.common.timer import timed
 from hima.experiments.temporal_pooling.stats.mean_value import MeanValue, LearningRateParam
 from hima.experiments.temporal_pooling.stats.metrics import entropy
-from hima.experiments.temporal_pooling.stp.se import get_normal_std
+from hima.experiments.temporal_pooling.stp.se_general import get_normal_std
 
 
 class KrotovLayer:
@@ -67,7 +67,7 @@ class KrotovLayer:
         self.repu_n = repu_n
 
         shape = (self.output_size, self.ff_size)
-        init_std = get_normal_std(init_radius, self.ff_size, self.lebesgue_p)
+        init_std = get_normal_std(self.ff_size, self.lebesgue_p, init_radius)
         self.weights = self.rng.normal(loc=weights_bias, scale=init_std, size=shape)
         self.fixate_weight_signs = fixate_weight_signs
 
