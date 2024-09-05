@@ -59,7 +59,8 @@ class LstmLayer(Layer):
             loss_propagation_schedule: int = 5,
             use_batches: bool = True,
             batch_size: int = 50,
-            num_epochs: int = 10,
+            buffer_size: int = 1000,
+            num_updates: int = 10,
             early_stop_loss: float = 0.1,
             retain_old_trajectories: float = 0.5,
             seed=None,
@@ -94,7 +95,8 @@ class LstmLayer(Layer):
         self.external_input_size = self.n_external_vars * self.n_external_states
         self.use_batches = use_batches
         self.batch_size = batch_size
-        self.num_epochs = num_epochs
+        self.buffer_size = buffer_size
+        self.num_updates = num_updates
         self.early_stop_loss = early_stop_loss
         self.retain_old_trajectories = retain_old_trajectories
 
@@ -104,6 +106,7 @@ class LstmLayer(Layer):
         # a_{t-1}
         self.actions = list()
         self.trajectories = list()
+        self.episodes = 0
 
         self.lr = lr
         self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -189,6 +192,7 @@ class LstmLayer(Layer):
         self._reinit_model_state(reset_loss=False)
         self._reinit_messages_and_states()
 
+        self.episodes += 1
         self.trajectories.append(
             list(zip(self.observations, self.actions))
         )
@@ -196,11 +200,17 @@ class LstmLayer(Layer):
         self.observations.clear()
         self.actions.clear()
 
-        if len(self.trajectories) == self.batch_size and self.lr > 0:
-            self._train()
-            self.trajectories = self.trajectories[
-                -int(self.batch_size * self.retain_old_trajectories):-1
-            ]
+        current_buffer_size = len(self.trajectories)
+        if current_buffer_size >= self.batch_size and self.lr > 0:
+            if (self.episodes % self.loss_propagation_schedule) == 0:
+                self._train()
+                self.trajectories = self.trajectories[
+                    -int(current_buffer_size * self.retain_old_trajectories):
+                ]
+                if current_buffer_size > self.buffer_size:
+                    self.trajectories = self.trajectories[
+                        -int(self.buffer_size):-1
+                    ]
 
     def observe(
             self,
@@ -332,28 +342,13 @@ class LstmLayer(Layer):
 
     def _train(self):
         self.optimizer = optim.AdamW(self.model.parameters(), lr=self.lr)
-        scheduler = lr_scheduler.LinearLR(
-            self.optimizer,
-            start_factor=1.0,
-            end_factor=0.01,
-            total_iters=self.num_epochs
-        )
         indx = np.arange(len(self.trajectories))
-        self.rng.shuffle(indx)
 
-        split_indx = len(indx) - int(len(indx) * 0.25)
-
-        val_indx = indx[split_indx:]
-        train_indx = indx[:split_indx]
-
-        previous_val_loss = 1e24
-        tolerance = 0
-
-        for epoch in (pbar := tqdm(range(self.num_epochs))):
+        for update in (pbar := tqdm(range(self.num_updates))):
             accumulated_loss = 0
             accumulated_steps = 0
-
-            for i in train_indx:
+            self.rng.shuffle(indx)
+            for i in indx[:self.batch_size]:
                 state = self.model.get_init_state()
 
                 for dense_obs, dense_act in self.trajectories[i]:
@@ -375,45 +370,13 @@ class LstmLayer(Layer):
             self.optimizer.step()
             mean_loss = mean_loss.item()
 
-            if len(val_indx) != 0:
-                val_los = 0
-                val_los_steps = 0
-
-                for i in val_indx:
-                    state = self.model.get_init_state()
-
-                    for dense_obs, dense_act in self.trajectories[i]:
-                        action_probs = dense_act
-                        action_probs = torch.from_numpy(action_probs).float().to(self.device)
-
-                        with torch.no_grad():
-                            state = self.transition_with_action(action_probs, state)
-                            predicted_obs_logits = self.decode_obs(state)
-                            loss = self.get_loss(predicted_obs_logits, dense_obs)
-                            val_los += loss
-                            val_los_steps += 1
-                            state = self.transition_with_observation(dense_obs, state)
-
-                mean_val_loss = (val_los / val_los_steps).item()
-            else:
-                mean_val_loss = None
-
             pbar.set_description(
-                f"loss: {round(mean_loss, 3)} val_loss: {round(mean_val_loss, 3)} lr: {round(scheduler.get_last_lr()[0], 3)} ",
+                f"loss: {round(mean_loss, 3)}",
                 refresh=True
             )
-            scheduler.step()
 
-            if mean_val_loss < self.early_stop_loss:
+            if mean_loss < self.early_stop_loss:
                 break
-
-            if mean_val_loss > previous_val_loss:
-                tolerance += 1
-                if tolerance >= 3:
-                    break
-            else:
-                tolerance = 0
-                previous_val_loss = mean_val_loss
 
 
 class LstmWorldModel(nn.Module):
