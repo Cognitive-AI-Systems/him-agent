@@ -1,11 +1,12 @@
-checkpoint_path: "/home/evgenio/Activity/HTM/htm_rl_tepo/hima_cogai_lab/him-agent/hima/experiments/successor_representations/configs/agent/bio/encoder/vae/checkpoints/version_10_10_t001.ckpt"
-use_camera: true
+checkpoint_path: "configs/agent/bio/encoder/vae/checkpoints/cat5_50_beta1_0.ckpt"
+use_camera: false
 model_params:
-  in_channels: 1
-  latent_dim: 10
-  categorical_dim: 10
-  temperature: 0.01
+  in_channels: 3
+  latent_dim: 5
+  categorical_dim: 50
+  temperature: 0.5
   anneal_rate: 0.00003
   anneal_interval: 100
   alpha: 1.0
+  beta: 1.0  # reward regularization weight
 
