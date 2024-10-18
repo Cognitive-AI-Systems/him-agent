@@ -94,6 +94,13 @@ class ICMLRunner(BaseRunner):
         return im * self.reward
 
     @property
+    def state(self):
+        env = self.environment.environment
+        assert isinstance(env, hima.envs.gridworld.GridWorld)
+        r, c = env.r, env.c
+        return r, c
+
+    @property
     def state_visited(self):
         env = self.environment.environment
         assert isinstance(env, hima.envs.gridworld.GridWorld)
