@@ -1,0 +1,19 @@
+log: true
+visualize: false
+project_name: gridworld_pomdp_scale_final
+run_tag: final_final
+
+action_inertia: 1
+frame_skip: 0
+strategies: null
+observe_actions: true
+reward_free: false
+
+setup: free_7x7
+
+scenario: 'configs/scenario/gridworld_pomdp_scale.yaml'
+env_conf: 'configs/environment/gridworld/pomdp.yaml'
+agent_conf: 'configs/agent/ec/gridworld_scale.yaml'
+metrics_conf: 'configs/metrics/ec/gridworld_pomdp.yaml'
+
+seed: null
