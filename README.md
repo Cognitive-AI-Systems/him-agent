@@ -1,6 +1,5 @@
 # Hierarchical Intrinsically Motivated Agent - HIMA
 
-
 - [Hierarchical Intrinsically Motivated Agent - HIMA](#hierarchical-intrinsically-motivated-agent---hima)
   - [The Repository](#the-repository)
   - [Hierarchical Intrinsically Motivated Agent](#hierarchical-intrinsically-motivated-agent)
